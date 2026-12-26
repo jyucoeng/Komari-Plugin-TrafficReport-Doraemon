@@ -294,7 +294,7 @@ test("周报本周完整日用累积求和，今天实时查合并", async () =>
   assert.equal(plugin._getDaily()["2026-12-27"], undefined); // 今天半天不存入累积
 });
 
-test("周报缺失日期逐日查指标补并存入累积，补不到的日期标注", async () => {
+test("周报缺失日期逐日查指标补并存入累积，报告不列缺失日期", async () => {
   plugin._resetSent();
   plugin._resetDaily();
   const server = mockServer({});
@@ -314,10 +314,9 @@ test("周报缺失日期逐日查指标补并存入累积，补不到的日期�
   const daily = plugin._getDaily();
   for (const d of [21, 22, 23, 24, 25]) assert.ok(daily["2026-12-" + d], "missing 12-" + d);
   assert.equal(daily["2026-12-27"], undefined);
-  // 有数据的 12-26 计入，缺失日期在报告里明示
+  // 有数据的 12-26 计入，缺失日期不在报告里列出
   assert.match(r.text, /node-b：↑ 1\.00 GB ↓ 2\.00 GB/);
-  assert.match(r.text, /缺失\/不完整/);
-  assert.match(r.text, /2026-12-21/);
+  assert.doesNotMatch(r.text, /缺失/);
 });
 
 test("tick 在发送时间前也补齐最近日数据（日报禁用时同样）", async () => {

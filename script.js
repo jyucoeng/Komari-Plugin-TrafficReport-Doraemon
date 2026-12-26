@@ -245,9 +245,6 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   if (resetAtMsValue != null && Number.isFinite(resetAtMsValue)) {
     lines.push("清零时间：" + fmtBeijing(resetAtMsValue) + "（北京时间）");
   }
-  if (incompleteDays && incompleteDays.length) {
-    lines.push("⚠️ 以下日期数据缺失/不完整（指标已过期且无累积记录），未计入或只计入部分：" + incompleteDays.join("、"));
-  }
   lines.push("");
   for (const s of sorted) {
     lines.push(
