@@ -19,16 +19,23 @@
   .dialog h2{font-size:16px;margin:0 0 10px}
   .dialog p{margin:0 0 18px}
   .dialog .row{display:flex;justify-content:flex-end;gap:10px}
+  fieldset.block{border:1px solid #d1d5db;border-radius:12px;padding:14px 16px 16px;margin:16px 0 0}
+  fieldset.block legend{font-size:14px;font-weight:600;padding:0 6px}
+  @media (prefers-color-scheme:dark){fieldset.block{border-color:#4b5563}}
 </style>
 </head>
 <body>
 <h1>流量报告</h1>
 <h2 style="font-size:16px;margin:24px 0 8px">排除勾选</h2>
 <p>勾选的分组/节点不计入日报/周报/月报。按分组排除和按节点排除是两块，互不影响：勾了分组，该组新加节点也自动排除；按节点勾选按内部 ID 保存，重名、改名都不影响。</p>
-<h3 style="font-size:14px;margin:16px 0 8px">按分组排除</h3>
+<fieldset class="block">
+<legend>按分组排除</legend>
 <div id="exclGroupList">加载中…</div>
-<h3 style="font-size:14px;margin:20px 0 8px">按节点排除</h3>
+</fieldset>
+<fieldset class="block">
+<legend>按节点排除</legend>
 <div id="exclNodeList">加载中…</div>
+</fieldset>
 <button id="saveExclBtn" type="button" style="margin-top:12px">保存排除勾选</button>
 <div id="exclStatus" role="status" style="margin-top:10px;font-size:14px"></div>
 <h2 style="font-size:16px;margin:28px 0 8px">流量清零</h2>
