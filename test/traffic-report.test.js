@@ -26,7 +26,7 @@ test("周期边界按北京时间", () => {
   assert.equal(monthly.endMs, Date.UTC(2026, 11, 31, 16, 0, 0)); // 01-01 00:00 BJ
 });
 
-test("多分组与多节点排除（逗号/换行，大小写不敏感，节点名）", () => {
+test("勾选多分组与多节点排除（按分组名+uuid，大小写不敏感）", () => {
   const nodes = [
     { uuid: "a", name: "node-a", group: "game" },
     { uuid: "b", name: "node-b", group: "Game" },
@@ -35,20 +35,20 @@ test("多分组与多节点排除（逗号/换行，大小写不敏感，节点�
     { uuid: "e", name: "node-e", group: "" },
   ];
   const { included, skipped } = plugin.filterNodes(nodes, {
-    excludeGroups: "game",
-    excludeNodes: "NODE-D",
+    excludeGroupsChecked: ["game"],
+    excludeUuids: ["D"],
   });
   assert.deepEqual(included.map((n) => n.uuid), ["c", "e"]);
   assert.deepEqual(skipped.map((n) => n.uuid), ["a", "b", "d"]);
 
   const multi = plugin.filterNodes(nodes, {
-    excludeGroups: "game,aws",
-    excludeNodes: "node-e\nNODE-A",
+    excludeGroupsChecked: ["game", "aws"],
+    excludeUuids: ["e", "A"],
   });
   assert.deepEqual(multi.included, []);
   assert.equal(multi.skipped.length, 5);
 
-  const none = plugin.filterNodes(nodes, { excludeGroups: "", excludeNodes: "" });
+  const none = plugin.filterNodes(nodes, {});
   assert.equal(none.included.length, 5);
 });
 
@@ -124,11 +124,11 @@ function mockServer(config) {
   };
 }
 
-test("runReport：配置排除 game，走 system 渠道，防重复", async () => {
+test("runReport：勾选排除 game，走 system 渠道，防重复", async () => {
   plugin._resetSent();
   plugin._resetDaily();
-  const server = mockServer({ excludeGroups: "game" });
-  plugin._setServer(server);
+  const server = mockServer({});
+  plugin._resetExclusions(); plugin.setExclusions({groups:["game"],uuids:[]}); plugin._setServer(server);
 
   const r1 = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
   assert.equal(r1.sent, true);
@@ -149,6 +149,7 @@ test("runReport：配置排除 game，走 system 渠道，防重复", async () =
 });
 
 test("runReport：默认什么都不排除，game 节点也计入", async () => {
+  plugin._resetExclusions();
   plugin._resetSent();
   plugin._resetDaily();
   const server = mockServer({});
@@ -223,7 +224,7 @@ const savedNode = (uuid, name, group, upGB, downGB) => ({
 test("日报计算时存入累积 daily 数据", async () => {
   plugin._resetSent();
   plugin._resetDaily();
-  plugin._setServer(mockServer({ excludeGroups: "game" }));
+  plugin._resetExclusions(); plugin.setExclusions({groups:["game"],uuids:[]}); plugin._setServer(mockServer({}));
   await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
   const daily = plugin._getDaily();
   // 昨天 = 北京时间 2026-12-26
@@ -237,8 +238,8 @@ test("日报计算时存入累积 daily 数据", async () => {
 test("周报优先用累积日数据求和，整周齐全时不查指标", async () => {
   plugin._resetSent();
   plugin._resetDaily();
-  const server = mockServer({ excludeGroups: "game" });
-  plugin._setServer(server);
+  const server = mockServer({});
+  plugin._resetExclusions(); plugin.setExclusions({groups:["game"],uuids:[]}); plugin._setServer(server);
   // 上周 12-21 ~ 12-27 每天存好：node-b 每天 ↑1 ↓2，另混入 game 节点记录
   const daily = {};
   for (let d = 21; d <= 27; d += 1) {
@@ -401,16 +402,15 @@ test("勾选排除按 uuid（重名只排除勾的那台）+ 勾选分组", () =
   assert.deepEqual(saved.uuids, ["u1"]);
   assert.deepEqual(plugin.getExclusions(), { uuids: ["u1"], groups: ["game"] });
   const { included, skipped } = plugin.filterNodes(nodes, {
-    excludeGroups: "", excludeNodes: "",
     excludeUuids: plugin.getExclusions().uuids,
     excludeGroupsChecked: plugin.getExclusions().groups,
   });
   assert.deepEqual(included.map((n) => n.uuid), ["u2", "u4"]);
   assert.deepEqual(skipped.map((n) => n.uuid), ["u1", "u3"]);
-  // 文本排除兼容叠加
-  const both = plugin.filterNodes(nodes, {
-    excludeGroups: "", excludeNodes: "node-d", excludeUuids: ["u1"], excludeGroupsChecked: [],
+  // 旧文本配置已失效：传了也不排除
+  const legacy = plugin.filterNodes(nodes, {
+    excludeGroups: "game", excludeNodes: "node-d", excludeUuids: [], excludeGroupsChecked: [],
   });
-  assert.deepEqual(both.included.map((n) => n.uuid), ["u2", "u3"]);
+  assert.equal(legacy.included.length, 4);
   plugin._resetExclusions();
 });

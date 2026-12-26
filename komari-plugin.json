@@ -55,32 +55,6 @@
         "type": "number"
       },
       {
-        "default": "",
-        "help": {
-          "en": "Multiple groups, comma/newline separated, case-insensitive. Default: empty (exclude nothing).",
-          "zh_CN": "这些分组的节点不计入报告。可填多个分组，逗号或换行分隔（如 game,aws），大小写不敏感。默认：空（不排除任何分组）。"
-        },
-        "key": "excludeGroups",
-        "name": {
-          "en": "Excluded groups",
-          "zh_CN": "排除分组"
-        },
-        "type": "string"
-      },
-      {
-        "default": "",
-        "help": {
-          "en": "Multiple node names, comma/newline separated. Default: empty (exclude nothing).",
-          "zh_CN": "这些节点不计入报告。可填多个节点名，逗号或换行分隔，大小写不敏感。默认：空（不排除任何节点）。"
-        },
-        "key": "excludeNodes",
-        "name": {
-          "en": "Excluded nodes",
-          "zh_CN": "排除节点"
-        },
-        "type": "string"
-      },
-      {
         "default": "system",
         "help": {
           "en": "system reuses panel notification channel. Default: system.",
@@ -136,7 +110,7 @@
     ],
     "type": "managed"
   },
-  "description": "定时发送流量日报/周报/月报。累计计数器口径防跳变虚增，可按多分组或多节点排除，默认不排除。",
+  "description": "定时发送流量日报/周报/月报。累计计数器口径防跳变虚增，排除在管理页面勾选分组/节点。",
   "entry": "script.js",
   "name": {
     "en": "Traffic Report (personal)",
@@ -148,7 +122,7 @@
     "timeout": 120
   },
   "short": "traffic-report-doraemon",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "pages": [
     {
       "file": "pages/admin.html",

@@ -24,8 +24,6 @@ const DEFAULTS = {
   weeklyEnabled: true,
   monthlyEnabled: false,
   sendHour: 9, // 北京时间几点发送（整点检查，错过整点当天补发）
-  excludeGroups: "", // 多个分组逗号/换行分隔，大小写不敏感；默认空=不排除任何分组
-  excludeNodes: "", // 多个节点名 逗号/换行分隔；默认空=不排除任何节点
   channel: "system", // system=复用面板通知渠道；telegram=直发 Bot API
   telegramBotToken: "",
   telegramChatId: "",
@@ -45,19 +43,16 @@ function parseList(value) {
 }
 
 function filterNodes(nodes, config) {
-  const groups = new Set(parseList(config.excludeGroups).map((g) => g.toLowerCase()));
-  // 页面勾选排除的分组（存 exclusions.json，getConfig 合并进来）
-  for (const g of parseList(config.excludeGroupsChecked)) groups.add(g.toLowerCase());
-  const excluded = new Set(parseList(config.excludeNodes).map((n) => n.toLowerCase()));
-  // 页面勾选排除的节点 uuid：重名也稳，改名不失效
+  // 只认页面勾选排除（存 exclusions.json，getConfig 合并进来）
+  const groups = new Set(parseList(config.excludeGroupsChecked).map((g) => g.toLowerCase()));
+  // 节点按 uuid 排除：重名也稳，改名不失效
   const excludedUuids = new Set(parseList(config.excludeUuids).map((u) => u.toLowerCase()));
   const included = [];
   const skipped = [];
   for (const node of nodes || []) {
     const group = String(node.group == null ? "" : node.group).trim().toLowerCase();
-    const name = String(node.name == null ? "" : node.name).trim().toLowerCase();
     const uuid = String(node.uuid == null ? "" : node.uuid).trim().toLowerCase();
-    if (groups.has(group) || excluded.has(name) || excluded.has(uuid) || excludedUuids.has(uuid)) skipped.push(node);
+    if (groups.has(group) || excludedUuids.has(uuid)) skipped.push(node);
     else included.push(node);
   }
   return { included, skipped };
