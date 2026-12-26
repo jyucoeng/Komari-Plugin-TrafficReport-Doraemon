@@ -127,16 +127,33 @@
       });
       var html = "";
       Object.keys(byGroup).sort().forEach(function (g) {
-        html += '<div style="margin:12px 0"><label style="font-weight:600"><input type="checkbox" class="excl-group" value="' +
-          esc(g) + '"' + (checkedGroups[g.toLowerCase()] ? " checked" : "") + "> 分组：" + esc(g) +
+        var groupChecked = !!checkedGroups[g.toLowerCase()];
+        html += '<div class="excl-group-block" style="margin:12px 0"><label style="font-weight:600"><input type="checkbox" class="excl-group" value="' +
+          esc(g) + '"' + (groupChecked ? " checked" : "") + "> 分组：" + esc(g) +
           "（" + byGroup[g].length + " 台）</label><div style='margin:6px 0 0 22px;display:flex;flex-wrap:wrap;gap:6px 18px'>";
         byGroup[g].sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); }).forEach(function (n) {
           html += '<label><input type="checkbox" class="excl-node" value="' + esc(n.uuid) + '"' +
-            (checkedUuids[String(n.uuid).toLowerCase()] ? " checked" : "") + "> " + esc(n.name || n.uuid) + "</label>";
+            ((groupChecked || checkedUuids[String(n.uuid).toLowerCase()]) ? " checked" : "") + "> " + esc(n.name || n.uuid) + "</label>";
         });
         html += "</div></div>";
       });
       exclList.innerHTML = html || "没有节点。";
+      // 分组与组内节点联动：勾分组全勾，取消分组全取消；节点全勾/全取消时同步分组，部分勾选显示半选
+      exclList.querySelectorAll(".excl-group-block").forEach(function (block) {
+        var groupBox = block.querySelector(".excl-group");
+        var nodeBoxes = Array.prototype.slice.call(block.querySelectorAll(".excl-node"));
+        function syncGroup() {
+          var checkedCount = nodeBoxes.filter(function (el) { return el.checked; }).length;
+          groupBox.checked = checkedCount === nodeBoxes.length && nodeBoxes.length > 0;
+          groupBox.indeterminate = checkedCount > 0 && checkedCount < nodeBoxes.length;
+        }
+        groupBox.addEventListener("change", function () {
+          nodeBoxes.forEach(function (el) { el.checked = groupBox.checked; });
+          groupBox.indeterminate = false;
+        });
+        nodeBoxes.forEach(function (el) { el.addEventListener("change", syncGroup); });
+        syncGroup();
+      });
     })
     .catch(function (err) { exclList.textContent = "加载失败：" + (err && err.message ? err.message : err); });
   document.getElementById("saveExclBtn").addEventListener("click", function () {
