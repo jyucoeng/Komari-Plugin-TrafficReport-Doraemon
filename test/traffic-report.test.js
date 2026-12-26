@@ -175,7 +175,7 @@ test("runReport：勾选排除 game，走 system 渠道，防重复", async () =
   assert.equal(sends.length, 1);
   // 参数必须是 { event: EventMessage }，event 是对象不是字符串
   assert.equal(typeof sends[0][1].event, "object");
-  assert.equal(sends[0][1].event.event, "Traffic");
+  assert.equal(sends[0][1].event.event, "DReport"); // 日报 event 适配现有 TG 模板
   assert.match(sends[0][1].event.message, /流量/);
 });
 
@@ -291,7 +291,17 @@ test("周报本周完整日用累积求和，今天实时查合并", async () =>
   assert.doesNotMatch(r.text, /guog/); // 累积里的 game 按当前配置排除
   assert.doesNotMatch(r.text, /缺失/);
   assert.equal(server.calls.filter((c) => c[0] === "public:queryMetrics").length, 1); // 只查今天未完日
+  assert.equal(server.calls.find((c) => c[0] === "admin:sendNotification")[1].event.event, "WReport");
   assert.equal(plugin._getDaily()["2026-12-27"], undefined); // 今天半天不存入累积
+});
+
+test("月报 event 为 MReport，适配现有 TG 模板", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  const server = mockServer({});
+  plugin._setServer(server);
+  const r = await plugin.runReport("monthly", { nowMs: SUN_0900_BJ, force: true });
+  assert.equal(r.sent, true);
+  assert.equal(server.calls.find((c) => c[0] === "admin:sendNotification")[1].event.event, "MReport");
 });
 
 test("周报缺失日期逐日查指标补并存入累积，报告不列缺失日期", async () => {

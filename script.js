@@ -659,12 +659,14 @@ async function statsForRange(range, included, config, nowMs) {
   return { stats, incompleteDays, effectiveRange };
 }
 
-async function sendViaSystem(text) {
-  // 复用面板现有通知渠道（当前为 JavaScript TG 脚本）。
+async function sendViaSystem(text, kind) {
+  // 复用面板现有通知渠道（当前为 JavaScript TG 脚本），event 按报告类型
+  // 传 DReport/WReport/MReport，适配现有 TG 模板脚本对三报的分别处理。
   // admin:sendNotification 参数是 { event: EventMessage }，event 字段要放对象不是字符串。
+  const eventName = { daily: "DReport", weekly: "WReport", monthly: "MReport" }[kind] || "DReport";
   await server.call("admin:sendNotification", {
     event: {
-      event: "Traffic",
+      event: eventName,
       emoji: "📊",
       time: new Date().toISOString(),
       message: text,
@@ -690,13 +692,13 @@ async function sendViaTelegram(text, config) {
   }
 }
 
-async function sendReport(text, config) {
+async function sendReport(text, config, kind) {
   if (config.channel === "telegram") {
     await sendViaTelegram(text, config);
     return "telegram";
   }
   try {
-    await sendViaSystem(text);
+    await sendViaSystem(text, kind);
     return "system";
   } catch (err) {
     if (config.fallbackToTelegram && config.telegramBotToken && config.telegramChatId) {
@@ -752,7 +754,7 @@ async function runReport(kind, options) {
 
   if (opts.dryRun) return { dryRun: true, marker, text, stats, skipped: skipped.length };
 
-  const via = await sendReport(text, config);
+  const via = await sendReport(text, config, kind);
   if (!opts.force) {
     sent[marker] = new Date(nowMs).toISOString();
     // 只保留最近 40 个标记
