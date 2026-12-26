@@ -1,0 +1,673 @@
+// 流量定期报告（自用版）
+// 口径与主题 v1.0.51 一致：查累计计数器 net.total.up/down（last 聚合），
+// 只计「超过已见最大值」的增量。共享宿主节点计数器在两套值之间跳变、
+// 或重启回落再涨回旧值，都不会重复计入，避免日报虚增到 TB 级。
+// 周期边界按北京时间（UTC+8，无夏令时）算，不依赖服务器时区。
+// 面板指标只保留约 4 天，周报/月报不能直接查 7/30 天指标：每天把当日
+// 各节点流量存入插件持久目录 daily.json 按日期累积，周/月报优先用累积
+// 日数据求和，缺失日期再逐日查指标补（补到的数据同样存入累积）。
+
+let server = null;
+try {
+  server = require("server");
+} catch (e) {
+  server = (typeof globalThis !== "undefined" && globalThis.__KOMARI_SERVER__) || null;
+}
+
+const UP = "net.total.up";
+const DOWN = "net.total.down";
+const BEIJING_OFFSET_MS = 8 * 3600 * 1000;
+const DAY_MS = 24 * 3600 * 1000;
+
+const DEFAULTS = {
+  dailyEnabled: true,
+  weeklyEnabled: true,
+  monthlyEnabled: false,
+  sendHour: 9, // 北京时间几点发送（整点检查，错过整点当天补发）
+  excludeGroups: "game", // 逗号/换行分隔，大小写不敏感
+  excludeNodes: "", // 节点名或 uuid，逗号/换行分隔
+  channel: "system", // system=复用面板通知渠道；telegram=直发 Bot API
+  telegramBotToken: "",
+  telegramChatId: "",
+  fallbackToTelegram: true, // system 发送失败且填了 token 时改直发
+  resetAccumulated: false, // 流量清零开关1：与确认开关都打开保存才清掉累积
+  resetConfirm: false, // 流量清零开关2（二次确认）：两个都开才清，清完都关掉重新待命
+};
+
+// ---------- 纯函数（可测） ----------
+
+function parseList(value) {
+  if (Array.isArray(value)) return value.map((v) => String(v).trim()).filter(Boolean);
+  return String(value == null ? "" : value)
+    .split(/[,\n;，；]/)
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
+function filterNodes(nodes, config) {
+  const groups = new Set(parseList(config.excludeGroups).map((g) => g.toLowerCase()));
+  const excluded = new Set(parseList(config.excludeNodes).map((n) => n.toLowerCase()));
+  const included = [];
+  const skipped = [];
+  for (const node of nodes || []) {
+    const group = String(node.group == null ? "" : node.group).trim().toLowerCase();
+    const name = String(node.name == null ? "" : node.name).trim().toLowerCase();
+    const uuid = String(node.uuid == null ? "" : node.uuid).trim().toLowerCase();
+    if (groups.has(group) || excluded.has(name) || excluded.has(uuid)) skipped.push(node);
+    else included.push(node);
+  }
+  return { included, skipped };
+}
+
+// 北京时间某时刻所在日的 00:00（返回真实 epoch ms）
+function beijingDayStartMs(nowMs) {
+  const shifted = nowMs + BEIJING_OFFSET_MS;
+  return Math.floor(shifted / DAY_MS) * DAY_MS - BEIJING_OFFSET_MS;
+}
+
+function beijingParts(nowMs) {
+  const d = new Date(nowMs + BEIJING_OFFSET_MS);
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth(), // 0-11
+    date: d.getUTCDate(),
+    dow: d.getUTCDay(), // 0=周日
+    hour: d.getUTCHours(),
+  };
+}
+
+// 上一个完整周期：日报=昨天， 周报=上周一到本周一，月报=上个自然月
+function periodRange(kind, nowMs) {
+  const todayStart = beijingDayStartMs(nowMs);
+  if (kind === "daily") return { startMs: todayStart - DAY_MS, endMs: todayStart };
+  if (kind === "weekly") {
+    const dow = beijingParts(nowMs).dow;
+    const daysSinceMonday = (dow + 6) % 7;
+    const thisMonday = todayStart - daysSinceMonday * DAY_MS;
+    return { startMs: thisMonday - 7 * DAY_MS, endMs: thisMonday };
+  }
+  if (kind === "monthly") {
+    const p = beijingParts(nowMs);
+    const thisMonth = Date.UTC(p.year, p.month, 1) - BEIJING_OFFSET_MS;
+    const lastMonth = Date.UTC(p.year, p.month - 1, 1) - BEIJING_OFFSET_MS;
+    return { startMs: lastMonth, endMs: thisMonth };
+  }
+  throw new Error("unknown report kind: " + kind);
+}
+
+function fmtBeijing(ms) {
+  const d = new Date(ms + BEIJING_OFFSET_MS);
+  const pad = (n) => String(n).padStart(2, "0");
+  return (
+    d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) +
+    " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes())
+  );
+}
+
+// 北京时间日期键 YYYY-MM-DD（入参为该日 00:00 的 epoch ms）
+function dateKey(dayStartMs) {
+  return fmtBeijing(dayStartMs).slice(0, 10);
+}
+
+// [startMs,endMs) 内每个北京时间日的 00:00
+function eachDayStart(startMs, endMs) {
+  const days = [];
+  for (let t = beijingDayStartMs(startMs); t < endMs; t += DAY_MS) days.push(t);
+  return days;
+}
+
+// 单个计数器序列在 [startMs,endMs) 内的增量：
+// 周期前采样取最大值作基线；周期内只计超过已见最大值的部分；
+// 无基线时周期内首个采样只作基线。
+function counterDelta(points, startMs, endMs) {
+  const sorted = (points || [])
+    .map((p) => ({
+      timeMs: typeof p.time === "number" ? (p.time > 1e12 ? p.time : p.time * 1000) : Date.parse(p.time),
+      value: p.value,
+      count: p.count,
+    }))
+    .filter((p) => Number.isFinite(p.timeMs) && p.value != null && Number.isFinite(p.value) && p.value >= 0 && p.count !== 0)
+    .sort((a, b) => a.timeMs - b.timeMs);
+  let maxSeen = null;
+  let delta = 0;
+  let samples = 0;
+  let hasBaseline = false;
+  let firstMs = null;
+  for (const p of sorted) {
+    if (p.timeMs >= endMs) break;
+    if (p.timeMs < startMs) {
+      hasBaseline = true;
+      maxSeen = maxSeen == null ? p.value : Math.max(maxSeen, p.value);
+      continue;
+    }
+    samples += 1;
+    if (firstMs == null) firstMs = p.timeMs;
+    if (maxSeen == null) maxSeen = p.value;
+    else if (p.value > maxSeen) {
+      delta += p.value - maxSeen;
+      maxSeen = p.value;
+    }
+  }
+  return { delta, samples, hasBaseline, firstMs };
+}
+
+// series: public:queryMetrics 返回的 series 数组
+function summarize(series, nodes, startMs, endMs) {
+  const byKey = new Map();
+  for (const item of series || []) {
+    byKey.set(item.entity_id + "|" + item.metric_key, item.points || []);
+  }
+  // 数据完整：有周期前基线，或周期内首个采样在开始后 65 分钟内
+  // （指标已过期被截断时首个采样会明显晚于周期开始，据此标记不完整）
+  const completeOf = (r) =>
+    r.samples > 0 && (r.hasBaseline || (r.firstMs != null && r.firstMs - startMs <= 65 * 60 * 1000));
+  return nodes.map((node) => {
+    const up = counterDelta(byKey.get(node.uuid + "|" + UP), startMs, endMs);
+    const down = counterDelta(byKey.get(node.uuid + "|" + DOWN), startMs, endMs);
+    return {
+      uuid: node.uuid,
+      name: node.name || node.uuid,
+      group: node.group || "",
+      up: up.delta,
+      down: down.delta,
+      total: up.delta + down.delta,
+      samples: Math.max(up.samples, down.samples),
+      complete: completeOf(up) && completeOf(down),
+    };
+  });
+}
+
+function formatBytes(bytes) {
+  const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+  let value = Math.max(0, bytes || 0);
+  let i = 0;
+  while (value >= 1024 && i < units.length - 1) {
+    value /= 1024;
+    i += 1;
+  }
+  return value.toFixed(2) + " " + units[i];
+}
+
+const KIND_LABEL = { daily: "日报", weekly: "周报", monthly: "月报" };
+
+function buildReport(kind, range, stats, skippedCount, incompleteDays) {
+  const sorted = [...stats].sort((a, b) => b.total - a.total);
+  const sumUp = sorted.reduce((s, x) => s + x.up, 0);
+  const sumDown = sorted.reduce((s, x) => s + x.down, 0);
+  const lines = [
+    "📊 流量" + KIND_LABEL[kind] + " " + fmtBeijing(range.startMs) + " ~ " + fmtBeijing(range.endMs) + "（北京时间）",
+    "总计 ↑ " + formatBytes(sumUp) + " ↓ " + formatBytes(sumDown) + " = " + formatBytes(sumUp + sumDown) +
+      "（" + sorted.length + " 台" + (skippedCount ? "，排除 " + skippedCount + " 台" : "") + "）",
+  ];
+  if (incompleteDays && incompleteDays.length) {
+    lines.push("⚠️ 以下日期数据缺失/不完整（指标已过期且无累积记录），未计入或只计入部分：" + incompleteDays.join("、"));
+  }
+  lines.push("");
+  for (const s of sorted) {
+    lines.push(
+      s.name + "：↑ " + formatBytes(s.up) + " ↓ " + formatBytes(s.down) + " = " + formatBytes(s.total) +
+        (s.samples === 0 ? "（无数据）" : ""),
+    );
+  }
+  return lines.join("\n");
+}
+
+// Telegram 单条上限 4096 字符，按行切分
+function splitMessage(text, limit) {
+  const max = limit || 4000;
+  if (text.length <= max) return [text];
+  const chunks = [];
+  let current = "";
+  for (const line of text.split("\n")) {
+    if (current && current.length + line.length + 1 > max) {
+      chunks.push(current);
+      current = line;
+    } else {
+      current = current ? current + "\n" + line : line;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+// ---------- 持久存储（插件持久目录） ----------
+// sent.json：防重复发送标记。daily.json：按日期累积的每日各节点流量，
+// 供周报/月报求和（面板指标只保留约 4 天，直接查 7/30 天必缺数据）。
+
+let memorySent = {};
+let memoryDaily = {};
+let memoryState = {};
+function jsonStore(filename, getMemory, setMemory) {
+  try {
+    if (typeof __storageDir__ !== "undefined" && __storageDir__) {
+      const fs = require("fs");
+      const path = __storageDir__ + "/" + filename;
+      return {
+        read() {
+          try { return JSON.parse(fs.readFileSync(path, "utf8")); } catch (e) { return {}; }
+        },
+        write(data) {
+          try { fs.writeFileSync(path, JSON.stringify(data)); } catch (e) { /* 忽略 */ }
+        },
+      };
+    }
+  } catch (e) { /* 落到内存 */ }
+  return { read: getMemory, write: setMemory };
+}
+function sentStore() {
+  return jsonStore("sent.json", () => memorySent, (data) => { memorySent = data; });
+}
+function dailyStore() {
+  return jsonStore("daily.json", () => memoryDaily, (data) => { memoryDaily = data; });
+}
+// state.json：清零状态（开关待命标记 + 清零截止日），与防重 sent.json 分开存
+function stateStore() {
+  return jsonStore("state.json", () => memoryState, (data) => { memoryState = data; });
+}
+
+// 流量清零：只清累积 daily.json，保留 sent.json 防重标记。
+// 记下清零截止日（清零当天北京时间 00:00）：截止日之前的日期不再回补
+// 存入累积，否则 tick 补最近 4 天、周报补缺日会把刚清掉的数据加回来；
+// 周报/月报里截止日前的日期按缺失标注。从清零当天起重新累积。
+function resetAccumulated(nowMs) {
+  const now = nowMs != null ? nowMs : Date.now();
+  const clearedDays = Object.keys(dailyStore().read() || {}).length;
+  dailyStore().write({});
+  const state = stateStore().read() || {};
+  state.resetCutoffMs = beijingDayStartMs(now);
+  state.resetAt = new Date(now).toISOString();
+  stateStore().write(state);
+  console.log("[traffic-report] accumulated traffic reset, cleared " + clearedDays + " day(s)");
+  return { reset: true, clearedDays, cutoff: dateKey(state.resetCutoffMs) };
+}
+
+function resetCutoffMs() {
+  const state = stateStore().read() || {};
+  return typeof state.resetCutoffMs === "number" ? state.resetCutoffMs : null;
+}
+
+// 配置双开关触发清零（二次确认防误操作）：面板保存配置会自动重载插件，
+// load/tick 时检查。「流量清零」与「确认清零」两个开关都打开且未触发过
+// 才清零；只开一个不清（记日志提醒）。任一开关关掉 -> 解除待命，
+// 下次两个都打开可再次清零。避免开关一直开着每次重载都清。
+function maybeResetFromConfig(config, nowMs) {
+  const state = stateStore().read() || {};
+  const bothOn = !!(config.resetAccumulated && config.resetConfirm);
+  if (!bothOn) {
+    if (config.resetAccumulated || config.resetConfirm) {
+      console.log("[traffic-report] reset not confirmed: both switches must be on, nothing cleared");
+    }
+    if (state.resetSwitchArmed) {
+      state.resetSwitchArmed = false;
+      stateStore().write(state);
+    }
+    return null;
+  }
+  if (state.resetSwitchArmed) return null;
+  const result = resetAccumulated(nowMs);
+  const next = stateStore().read() || {};
+  next.resetSwitchArmed = true;
+  stateStore().write(next);
+  return result;
+}
+
+// 累积保留天数：月报要上个自然月全月，留 70 天足够
+const DAILY_KEEP_DAYS = 70;
+
+// 把某日各节点流量存入累积（同日重复计算直接覆盖，以最新口径为准）
+function storeDay(dayStartMs, stats, nowMs) {
+  // 清零截止日之前的日期不存入累积（日报照常发送，只是不再累积旧数据）
+  const resetCutoff = resetCutoffMs();
+  if (resetCutoff != null && dayStartMs < resetCutoff) return dailyStore().read() || {};
+  const store = dailyStore();
+  const all = store.read() || {};
+  const nodes = {};
+  for (const s of stats || []) {
+    nodes[s.uuid] = {
+      uuid: s.uuid, name: s.name, group: s.group || "",
+      up: s.up, down: s.down, total: s.total,
+      samples: s.samples || 0, complete: !!s.complete,
+    };
+  }
+  all[dateKey(dayStartMs)] = {
+    startMs: dayStartMs,
+    nodes,
+    updatedAt: new Date(nowMs != null ? nowMs : Date.now()).toISOString(),
+  };
+  // 清理过旧日期
+  const cutoff = dateKey(beijingDayStartMs(nowMs != null ? nowMs : Date.now()) - DAILY_KEEP_DAYS * DAY_MS);
+  for (const key of Object.keys(all)) if (key < cutoff) delete all[key];
+  store.write(all);
+  return all;
+}
+
+// 用累积日数据聚合 [startMs,endMs)：返回已覆盖日期的 stats 与缺失日期列表。
+// 存储里有、但当前已被排除配置命中的节点不计入；当前节点即使整周无记录
+// 也保留一行（samples=0 显示无数据）。
+function aggregateStoredDays(all, range, included, config) {
+  const byUuid = new Map();
+  for (const node of included) {
+    byUuid.set(node.uuid, {
+      uuid: node.uuid, name: node.name || node.uuid, group: node.group || "",
+      up: 0, down: 0, total: 0, samples: 0, complete: true,
+    });
+  }
+  const missingDays = [];
+  const incompleteDays = [];
+  for (const dayStart of eachDayStart(range.startMs, range.endMs)) {
+    const key = dateKey(dayStart);
+    const record = all && all[key];
+    if (!record || !record.nodes) {
+      missingDays.push(dayStart);
+      continue;
+    }
+    let dayComplete = false;
+    for (const saved of Object.values(record.nodes)) {
+      // 按当前排除配置过滤（分组/节点名/uuid）
+      if (filterNodes([saved], config).included.length === 0) continue;
+      let agg = byUuid.get(saved.uuid);
+      if (!agg) {
+        // 已删除/改名的节点：流量真实发生过，保留计入
+        agg = { uuid: saved.uuid, name: saved.name || saved.uuid, group: saved.group || "", up: 0, down: 0, total: 0, samples: 0, complete: true };
+        byUuid.set(saved.uuid, agg);
+      }
+      agg.up += saved.up || 0;
+      agg.down += saved.down || 0;
+      agg.total += saved.total != null ? saved.total : (saved.up || 0) + (saved.down || 0);
+      agg.samples += saved.samples || 0;
+      if (saved.complete) dayComplete = true;
+      else agg.complete = false;
+    }
+    if (!dayComplete) incompleteDays.push(key);
+  }
+  return { stats: [...byUuid.values()], missingDays, incompleteDays };
+}
+
+// ---------- 取数与发送 ----------
+
+async function getConfig() {
+  let saved = {};
+  if (server && server.getConfig) {
+    try { saved = (await server.getConfig()) || {}; } catch (e) { saved = {}; }
+  }
+  return Object.assign({}, DEFAULTS, saved);
+}
+
+async function fetchNodes() {
+  const result = await server.call("common:getNodes", {});
+  if (Array.isArray(result)) return result;
+  return Object.values(result || {});
+}
+
+const GRANULARITY_MS = { daily: 5 * 60 * 1000, weekly: 30 * 60 * 1000, monthly: 2 * 3600 * 1000 };
+
+async function fetchSeries(kind, range, uuids) {
+  const step = GRANULARITY_MS[kind];
+  // 周期前多带 2 个粒度作基线窗口
+  const queryStart = range.startMs - 2 * step;
+  const maxPoints = Math.ceil((range.endMs - queryStart) / step) + 2;
+  const all = [];
+  for (let i = 0; i < uuids.length; i += 10) {
+    const chunk = uuids.slice(i, i + 10);
+    const payload = await server.call("public:queryMetrics", {
+      start: new Date(queryStart).toISOString(),
+      end: new Date(range.endMs).toISOString(),
+      entity_ids: chunk,
+      metric_keys: [UP, DOWN],
+      max_points: maxPoints,
+      aggregation_by_metric: { [UP]: "last", [DOWN]: "last" },
+      fill_empty: false,
+    });
+    const series = (payload && payload.series) || [];
+    for (const item of series) all.push(item);
+  }
+  return all;
+}
+
+// 查某一天（北京时间）各节点流量
+async function fetchDayStats(dayStartMs, included) {
+  const range = { startMs: dayStartMs, endMs: dayStartMs + DAY_MS };
+  const series = await fetchSeries("daily", range, included.map((n) => n.uuid));
+  return summarize(series, included, range.startMs, range.endMs);
+}
+
+// 计算某日并存入累积；已有完整记录则跳过（除非 force 覆盖）
+async function collectDay(dayStartMs, included, options) {
+  const opts = options || {};
+  const existing = (dailyStore().read() || {})[dateKey(dayStartMs)];
+  if (existing && !opts.force && Object.values(existing.nodes || {}).some((n) => n.complete)) {
+    return { day: dateKey(dayStartMs), skipped: true };
+  }
+  const stats = await fetchDayStats(dayStartMs, included);
+  storeDay(dayStartMs, stats, opts.nowMs);
+  return { day: dateKey(dayStartMs), stats };
+}
+
+// 指标只保留约 4 天：每次 tick 把最近 4 个完整日里缺失/不完整的补齐存入，
+// 插件停机一两天或中途安装也能在指标过期前把日数据攒下来。
+const BACKFILL_DAYS = 4;
+async function collectRecentDays(config, nowMs) {
+  const todayStart = beijingDayStartMs(nowMs);
+  const all = dailyStore().read() || {};
+  const wanted = [];
+  const cutoff = resetCutoffMs();
+  for (let i = 1; i <= BACKFILL_DAYS; i += 1) {
+    const dayStart = todayStart - i * DAY_MS;
+    if (cutoff != null && dayStart < cutoff) continue; // 清零前的日期不回补
+    const record = all[dateKey(dayStart)];
+    if (!record || !Object.values(record.nodes || {}).some((n) => n.complete)) wanted.push(dayStart);
+  }
+  if (!wanted.length) return [];
+  const nodes = await fetchNodes();
+  const { included } = filterNodes(nodes, config);
+  const results = [];
+  for (const dayStart of wanted) {
+    try {
+      results.push(await collectDay(dayStart, included, { nowMs, force: true }));
+    } catch (err) {
+      console.log("[traffic-report] collect " + dateKey(dayStart) + " failed: " + (err && err.message));
+      results.push({ day: dateKey(dayStart), error: String(err && err.message) });
+    }
+  }
+  return results;
+}
+
+// 周报/月报取数：优先累积日数据求和，缺失日期逐日查指标补并存入累积
+async function statsForRange(range, included, config, nowMs) {
+  let { stats, missingDays, incompleteDays } = aggregateStoredDays(
+    dailyStore().read() || {}, range, included, config,
+  );
+  const cutoff = resetCutoffMs();
+  const fetchable = missingDays.filter((d) => cutoff == null || d >= cutoff);
+  const clearedDays = missingDays.filter((d) => cutoff != null && d < cutoff);
+  if (fetchable.length) {
+    for (const dayStart of fetchable) {
+      const dayStats = await fetchDayStats(dayStart, included);
+      storeDay(dayStart, dayStats, nowMs);
+    }
+    ({ stats, missingDays, incompleteDays } = aggregateStoredDays(
+      dailyStore().read() || {}, range, included, config,
+    ));
+  }
+  // 清零前的缺失日期不回补，在报告里按缺失标注
+  for (const dayStart of clearedDays) {
+    const key = dateKey(dayStart);
+    if (!incompleteDays.includes(key)) incompleteDays.push(key);
+  }
+  incompleteDays.sort();
+  return { stats, incompleteDays };
+}
+
+async function sendViaSystem(text) {
+  // 复用面板现有通知渠道（当前为 JavaScript TG 脚本）。
+  // EventMessage 形状见通知模板文档；message 会套系统模板，格式以实测为准。
+  await server.call("admin:sendNotification", {
+    event: "Traffic",
+    emoji: "📊",
+    time: new Date().toISOString(),
+    message: text,
+    clients: [],
+  });
+}
+
+async function sendViaTelegram(text, config) {
+  if (!config.telegramBotToken || !config.telegramChatId) {
+    throw new Error("telegramBotToken / telegramChatId 未配置");
+  }
+  for (const chunk of splitMessage(text)) {
+    const res = await fetch(
+      "https://api.telegram.org/bot" + config.telegramBotToken + "/sendMessage",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: config.telegramChatId, text: chunk }),
+      },
+    );
+    if (res && res.ok === false) throw new Error("Telegram API HTTP " + res.status);
+  }
+}
+
+async function sendReport(text, config) {
+  if (config.channel === "telegram") {
+    await sendViaTelegram(text, config);
+    return "telegram";
+  }
+  try {
+    await sendViaSystem(text);
+    return "system";
+  } catch (err) {
+    if (config.fallbackToTelegram && config.telegramBotToken && config.telegramChatId) {
+      console.log("[traffic-report] system channel failed, fallback to telegram: " + err.message);
+      await sendViaTelegram(text, config);
+      return "telegram-fallback";
+    }
+    throw err;
+  }
+}
+
+// 生成并发送一期报告；force=true 跳过防重标记（手动触发）
+async function runReport(kind, options) {
+  const opts = options || {};
+  const config = opts.config || (await getConfig());
+  const nowMs = opts.nowMs != null ? opts.nowMs : Date.now();
+  const range = periodRange(kind, nowMs);
+  const marker = kind + ":" + range.startMs;
+
+  const store = sentStore();
+  const sent = store.read();
+  if (!opts.force && sent[marker]) {
+    return { skipped: true, reason: "already-sent", marker };
+  }
+
+  const nodes = await fetchNodes();
+  const { included, skipped } = filterNodes(nodes, config);
+  let stats;
+  let incompleteDays = [];
+  if (kind === "daily") {
+    stats = await fetchDayStats(range.startMs, included);
+    // 日报计算时把当日各节点流量存入累积，供周报/月报求和
+    // （dryRun 预览同样存，数据本身有效；发送失败也不影响累积）
+    storeDay(range.startMs, stats, nowMs);
+    if (!stats.some((s) => s.complete)) incompleteDays = [dateKey(range.startMs)];
+  } else {
+    // 周报/月报：指标保留期约 4 天不够整周期，用累积日数据求和、缺日补查
+    ({ stats, incompleteDays } = await statsForRange(range, included, config, nowMs));
+  }
+  const text = buildReport(kind, range, stats, skipped.length, incompleteDays);
+
+  if (opts.dryRun) return { dryRun: true, marker, text, stats, skipped: skipped.length };
+
+  const via = await sendReport(text, config);
+  sent[marker] = new Date(nowMs).toISOString();
+  // 只保留最近 40 个标记
+  const keys = Object.keys(sent).sort();
+  while (keys.length > 40) delete sent[keys.shift()];
+  store.write(sent);
+  console.log("[traffic-report] " + marker + " sent via " + via + ", nodes=" + included.length + " skipped=" + skipped.length);
+  return { sent: true, via, marker, text };
+}
+
+// 每小时检查一次：北京时间到了 sendHour 且本周期未发就发（错过整点当天补发，
+// 防重标记保证不重复）。这样不依赖插件 cron 的时区（实测按 UTC 跑）。
+async function tick(nowMs) {
+  const config = await getConfig();
+  const now = nowMs != null ? nowMs : Date.now();
+  const parts = beijingParts(now);
+  // 不管日报是否启用、是否到发送时间，先把最近几天的日数据攒进累积，
+  // 赶在指标过期（约 4 天）之前；已有完整记录时不查指标、无开销。
+  if (config.dailyEnabled || config.weeklyEnabled || config.monthlyEnabled) {
+    try {
+      await collectRecentDays(config, now);
+    } catch (err) {
+      console.log("[traffic-report] collectRecentDays failed: " + (err && err.message));
+    }
+  }
+  const sendHour = Math.min(23, Math.max(0, Number(config.sendHour) || 0));
+  if (parts.hour < sendHour) return [];
+  const due = [];
+  if (config.dailyEnabled) due.push("daily");
+  if (config.weeklyEnabled && parts.dow === 1) due.push("weekly"); // 周一发上周
+  if (config.monthlyEnabled && parts.date === 1) due.push("monthly"); // 1 号发上月
+  const results = [];
+  for (const kind of due) {
+    try {
+      results.push(await runReport(kind, { config, nowMs: now }));
+    } catch (err) {
+      console.log("[traffic-report] " + kind + " failed: " + (err && err.message));
+      results.push({ kind, error: String(err && err.message) });
+    }
+  }
+  return results;
+}
+
+function load() {
+  if (!server) throw new Error("server module unavailable");
+  // UTC 整点触发，内部按北京时间判断是否到点
+  server.cron("0 * * * *", () => {
+    tick().catch((err) => console.log("[traffic-report] tick failed: " + (err && err.message)));
+  });
+  // 手动触发/预览（管理员 RPC）：params {kind:"daily"|"weekly"|"monthly", dryRun?:bool, force?:bool}
+  // 插件 RPC handler 同步返回，异步任务在后台跑，结果看插件日志；dryRun 文本同步算不出，
+  // 故预览也走日志输出。
+  // 流量清零走管理页面按钮（pages/admin.html）：点击后 confirm 弹窗，
+  // 确定才调用 plugin:trafficReportReset {confirm:true}。
+  if (server.registerRPC) {
+    // 流量清零（管理员 RPC）：二次确认，params 必须带 {"confirm":true} 才清
+    server.registerRPC("plugin:trafficReportReset", (params) => {
+      if (!params || params.confirm !== true) {
+        return { reset: false, reason: "confirm required: pass {\"confirm\":true}" };
+      }
+      return resetAccumulated(Date.now());
+    });
+    server.registerRPC("plugin:trafficReportNow", (params) => {
+      const kind = (params && params.kind) || "daily";
+      runReport(kind, { dryRun: !!(params && params.dryRun), force: !!(params && params.force) })
+        .then((r) => console.log("[traffic-report] manual " + kind + ": " + JSON.stringify(r && (r.text || r))))
+        .catch((err) => console.log("[traffic-report] manual " + kind + " failed: " + (err && err.message)));
+      return { started: true, kind };
+    });
+  }
+  console.log("[traffic-report] loaded");
+}
+
+function unload() {
+  console.log("[traffic-report] unloaded");
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = {
+    DEFAULTS, parseList, filterNodes, beijingDayStartMs, beijingParts, periodRange,
+    dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, splitMessage,
+    storeDay, aggregateStoredDays, collectDay, collectRecentDays, statsForRange,
+    resetAccumulated, maybeResetFromConfig, resetCutoffMs,
+    runReport, tick, load, unload,
+    _setServer(s) { server = s; },
+    _resetSent() { memorySent = {}; },
+    _resetDaily() { memoryDaily = {}; },
+    _getDaily() { return memoryDaily; },
+    _setDaily(data) { memoryDaily = data || {}; },
+    _resetState() { memoryState = {}; },
+    _getState() { return memoryState; },
+    _getSent() { return memorySent; },
+  };
+}

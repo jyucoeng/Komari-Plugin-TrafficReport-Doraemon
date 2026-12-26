@@ -1,0 +1,369 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const plugin = require("../script.js");
+
+const GB = 1024 ** 3;
+const pt = (iso, value) => ({ time: iso, value, count: 1 });
+
+// 北京时间 2026-12-27 09:00 = UTC 01:00（周日）
+const SUN_0900_BJ = Date.UTC(2026, 11, 27, 1, 0, 0);
+// 北京时间 2026-12-28 09:00（周一）
+const MON_0900_BJ = Date.UTC(2026, 11, 28, 1, 0, 0);
+
+test("周期边界按北京时间", () => {
+  const daily = plugin.periodRange("daily", SUN_0900_BJ);
+  // 昨天 = 北京时间 12-26 00:00 ~ 12-27 00:00
+  assert.equal(daily.startMs, Date.UTC(2026, 11, 25, 16, 0, 0));
+  assert.equal(daily.endMs, Date.UTC(2026, 11, 26, 16, 0, 0));
+
+  const weekly = plugin.periodRange("weekly", MON_0900_BJ);
+  // 上周一 12-21 00:00 ~ 本周一 12-28 00:00（北京时间）
+  assert.equal(weekly.startMs, Date.UTC(2026, 11, 20, 16, 0, 0));
+  assert.equal(weekly.endMs, Date.UTC(2026, 11, 27, 16, 0, 0));
+
+  const monthly = plugin.periodRange("monthly", Date.UTC(2027, 0, 1, 1, 0, 0));
+  assert.equal(monthly.startMs, Date.UTC(2026, 10, 30, 16, 0, 0)); // 12-01 00:00 BJ
+  assert.equal(monthly.endMs, Date.UTC(2026, 11, 31, 16, 0, 0)); // 01-01 00:00 BJ
+});
+
+test("排除分组与节点（大小写不敏感，名或 uuid）", () => {
+  const nodes = [
+    { uuid: "a", name: "node-a", group: "game" },
+    { uuid: "b", name: "node-b", group: "Game" },
+    { uuid: "c", name: "node-c", group: "aws" },
+    { uuid: "d", name: "node-d", group: "aws" },
+    { uuid: "e", name: "node-e", group: "" },
+  ];
+  const { included, skipped } = plugin.filterNodes(nodes, {
+    excludeGroups: "game",
+    excludeNodes: "NODE-D",
+  });
+  assert.deepEqual(included.map((n) => n.uuid), ["c", "e"]);
+  assert.deepEqual(skipped.map((n) => n.uuid), ["a", "b", "d"]);
+
+  const none = plugin.filterNodes(nodes, { excludeGroups: "", excludeNodes: "" });
+  assert.equal(none.included.length, 5);
+});
+
+test("计数器跳变不虚增（guog 双计数器场景）", () => {
+  const start = Date.UTC(2026, 11, 25, 16, 0, 0);
+  const end = start + 24 * 3600 * 1000;
+  // 基线在高套 4.00GB，周期内在 38MB 与 4.01GB 之间反复跳
+  const points = [
+    pt(new Date(start - 300000).toISOString(), 4.0 * GB),
+    pt(new Date(start + 3600000).toISOString(), 38 * 1024 * 1024),
+    pt(new Date(start + 7200000).toISOString(), 4.01 * GB),
+    pt(new Date(start + 10800000).toISOString(), 40 * 1024 * 1024),
+    pt(new Date(start + 14400000).toISOString(), 4.02 * GB),
+  ];
+  const { delta } = plugin.counterDelta(points, start, end);
+  assert.ok(Math.abs(delta - 0.02 * GB) < 1024, "delta=" + delta);
+});
+
+test("正常增长与重启回落", () => {
+  const start = 0;
+  const end = 24 * 3600 * 1000;
+  const points = [
+    pt(new Date(-300000).toISOString(), 1 * GB),
+    pt(new Date(3600000).toISOString(), 3 * GB),
+    pt(new Date(7200000).toISOString(), 0.1 * GB), // 重启清零
+    pt(new Date(10800000).toISOString(), 2 * GB), // 涨回但未超旧最大值，不重复计
+    pt(new Date(14400000).toISOString(), 3.5 * GB),
+  ];
+  const { delta } = plugin.counterDelta(points, start, end);
+  assert.ok(Math.abs(delta - 2.5 * GB) < 1024, "delta=" + delta);
+});
+
+test("无基线时首个采样只作基线；无数据为 0", () => {
+  const points = [pt(new Date(3600000).toISOString(), 5 * GB), pt(new Date(7200000).toISOString(), 6 * GB)];
+  assert.equal(plugin.counterDelta(points, 0, 24 * 3600 * 1000).delta, 1 * GB);
+  assert.deepEqual(plugin.counterDelta([], 0, 1), { delta: 0, samples: 0, hasBaseline: false, firstMs: null });
+  assert.equal(plugin.counterDelta([pt(new Date(0).toISOString(), null)], 0, 1).delta, 0);
+});
+
+function mockServer(config) {
+  const calls = [];
+  const daily = plugin.periodRange("daily", SUN_0900_BJ);
+  const seriesFor = (uuid, base) => [
+    {
+      entity_id: uuid, metric_key: "net.total.up",
+      points: [pt(new Date(daily.startMs - 300000).toISOString(), base), pt(new Date(daily.startMs + 3600000).toISOString(), base + 1 * GB)],
+    },
+    {
+      entity_id: uuid, metric_key: "net.total.down",
+      points: [pt(new Date(daily.startMs - 300000).toISOString(), base), pt(new Date(daily.startMs + 3600000).toISOString(), base + 2 * GB)],
+    },
+  ];
+  return {
+    calls,
+    async getConfig() { return config; },
+    cron(expr, fn) { calls.push(["cron", expr]); this._tick = fn; },
+    registerRPC(name) { calls.push(["rpc", name]); },
+    async call(method, params) {
+      calls.push([method, params]);
+      if (method === "common:getNodes") {
+        return {
+          a: { uuid: "a", name: "game-godhost-guog", group: "game" },
+          b: { uuid: "b", name: "node-b", group: "aws" },
+          c: { uuid: "c", name: "node-c", group: "aws" },
+        };
+      }
+      if (method === "public:queryMetrics") {
+        return { series: params.entity_ids.flatMap((id) => seriesFor(id, 10 * GB)) };
+      }
+      if (method === "admin:sendNotification") return { ok: true };
+      throw new Error("unexpected " + method);
+    },
+  };
+}
+
+test("runReport：默认排除 game，走 system 渠道，防重复", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  const server = mockServer({});
+  plugin._setServer(server);
+
+  const r1 = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+  assert.equal(r1.sent, true);
+  assert.equal(r1.via, "system");
+  assert.match(r1.text, /node-b/);
+  assert.doesNotMatch(r1.text, /guog/);
+  assert.match(r1.text, /排除 1 台/);
+  assert.match(r1.text, /3\.00 GB/); // 每台 ↑1 ↓2
+
+  const query = server.calls.find((c) => c[0] === "public:queryMetrics");
+  assert.deepEqual(query[1].entity_ids, ["b", "c"]); // game 节点根本不查
+  assert.equal(query[1].aggregation_by_metric["net.total.up"], "last");
+
+  const r2 = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+  assert.equal(r2.skipped, true);
+  const sends = server.calls.filter((c) => c[0] === "admin:sendNotification");
+  assert.equal(sends.length, 1);
+});
+
+test("tick：北京时间到点才发，周一带周报", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  const server = mockServer({});
+  plugin._setServer(server);
+
+  // 北京时间 08:00，未到 9 点
+  assert.deepEqual(await plugin.tick(Date.UTC(2026, 11, 28, 0, 0, 0)), []);
+  // 周一 09:00：日报 + 周报
+  const results = await plugin.tick(MON_0900_BJ);
+  assert.equal(results.length, 2);
+  assert.ok(results.every((r) => r.sent));
+  // 同日再 tick 不重复
+  const again = await plugin.tick(MON_0900_BJ + 3600000);
+  assert.ok(again.every((r) => r.skipped));
+});
+
+test("system 失败回退 Telegram 直发（mock fetch）", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  const server = mockServer({
+    channel: "system", fallbackToTelegram: true,
+    telegramBotToken: "TESTTOKEN", telegramChatId: "123",
+  });
+  const origCall = server.call.bind(server);
+  server.call = async (method, params) => {
+    if (method === "admin:sendNotification") throw new Error("channel down");
+    return origCall(method, params);
+  };
+  plugin._setServer(server);
+  const fetched = [];
+  global.fetch = async (url, opts) => { fetched.push([url, opts]); return { ok: true, status: 200 }; };
+  try {
+    const r = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+    assert.equal(r.via, "telegram-fallback");
+    assert.match(fetched[0][0], /api\.telegram\.org\/botTESTTOKEN\/sendMessage/);
+    assert.equal(JSON.parse(fetched[0][1].body).chat_id, "123");
+  } finally {
+    delete global.fetch;
+  }
+});
+
+test("load 注册整点 cron 与手动 RPC", () => {
+  const server = mockServer({});
+  plugin._setServer(server);
+  plugin.load();
+  assert.deepEqual(server.calls[0], ["cron", "0 * * * *"]);
+  assert.deepEqual(server.calls[1], ["rpc", "plugin:trafficReportReset"]);
+  assert.deepEqual(server.calls[2], ["rpc", "plugin:trafficReportNow"]);
+});
+
+// 北京时间某日 00:00 的 epoch ms
+const bjDay = (y, m, d) => Date.UTC(y, m - 1, d) - 8 * 3600 * 1000;
+const savedNode = (uuid, name, group, upGB, downGB) => ({
+  uuid, name, group, up: upGB * GB, down: downGB * GB,
+  total: (upGB + downGB) * GB, samples: 288, complete: true,
+});
+
+test("日报计算时存入累积 daily 数据", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  plugin._setServer(mockServer({}));
+  await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+  const daily = plugin._getDaily();
+  // 昨天 = 北京时间 2026-12-26
+  assert.ok(daily["2026-12-26"], JSON.stringify(Object.keys(daily)));
+  assert.equal(daily["2026-12-26"].nodes.b.up, 1 * GB);
+  assert.equal(daily["2026-12-26"].nodes.b.down, 2 * GB);
+  assert.equal(daily["2026-12-26"].nodes.b.complete, true);
+  assert.equal(daily["2026-12-26"].nodes.a, undefined); // game 不查不存
+});
+
+test("周报优先用累积日数据求和，整周齐全时不查指标", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  const server = mockServer({});
+  plugin._setServer(server);
+  // 上周 12-21 ~ 12-27 每天存好：node-b 每天 ↑1 ↓2，另混入 game 节点记录
+  const daily = {};
+  for (let d = 21; d <= 27; d += 1) {
+    daily["2026-12-" + d] = {
+      startMs: bjDay(2026, 12, d),
+      nodes: {
+        b: savedNode("b", "node-b", "aws", 1, 2),
+        c: savedNode("c", "node-c", "aws", 0.5, 0.5),
+        a: savedNode("a", "game-godhost-guog", "game", 100, 100),
+      },
+    };
+  }
+  plugin._setDaily(daily);
+  const r = await plugin.runReport("weekly", { nowMs: MON_0900_BJ });
+  assert.equal(r.sent, true);
+  assert.match(r.text, /node-b：↑ 7\.00 GB ↓ 14\.00 GB = 21\.00 GB/);
+  assert.match(r.text, /node-c：↑ 3\.50 GB ↓ 3\.50 GB = 7\.00 GB/);
+  assert.doesNotMatch(r.text, /guog/); // 累积里的 game 按当前配置排除
+  assert.doesNotMatch(r.text, /缺失/);
+  assert.equal(server.calls.filter((c) => c[0] === "public:queryMetrics").length, 0);
+});
+
+test("周报缺失日期逐日查指标补并存入累积，补不到的日期标注", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  const server = mockServer({});
+  plugin._setServer(server);
+  // 只存了 12-26 一天（mock 指标也只有这一天有数据）
+  plugin._setDaily({
+    "2026-12-26": {
+      startMs: bjDay(2026, 12, 26),
+      nodes: { b: savedNode("b", "node-b", "aws", 1, 2), c: savedNode("c", "node-c", "aws", 1, 2) },
+    },
+  });
+  const r = await plugin.runReport("weekly", { nowMs: MON_0900_BJ, dryRun: true });
+  // 缺 6 天逐日补查：每缺一天至少一次 queryMetrics
+  const queries = server.calls.filter((c) => c[0] === "public:queryMetrics");
+  assert.equal(queries.length, 6);
+  // 补查结果存入累积（哪怕无数据也留记录，标注不完整）
+  const daily = plugin._getDaily();
+  for (const d of [21, 22, 23, 24, 25, 27]) assert.ok(daily["2026-12-" + d], "missing 12-" + d);
+  // 有数据的 12-26 计入，缺失日期在报告里明示
+  assert.match(r.text, /node-b：↑ 1\.00 GB ↓ 2\.00 GB/);
+  assert.match(r.text, /缺失\/不完整/);
+  assert.match(r.text, /2026-12-21/);
+});
+
+test("tick 在发送时间前也补齐最近日数据（日报禁用时同样）", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  const server = mockServer({ dailyEnabled: false, weeklyEnabled: true });
+  plugin._setServer(server);
+  // 周一北京时间 08:00，未到发送时间：不发，但应把昨天等最近 4 天攒进累积
+  const results = await plugin.tick(Date.UTC(2026, 11, 28, 0, 0, 0));
+  assert.deepEqual(results, []);
+  assert.equal(server.calls.filter((c) => c[0] === "admin:sendNotification").length, 0);
+  const daily = plugin._getDaily();
+  assert.ok(daily["2026-12-27"]); // 昨天
+  assert.ok(daily["2026-12-26"]);
+  assert.equal(daily["2026-12-26"].nodes.b.up, 1 * GB);
+});
+
+test("累积清理 70 天前旧数据", () => {
+  plugin._resetDaily();
+  plugin._setDaily({
+    "2026-09-01": { startMs: bjDay(2026, 9, 1), nodes: {} },
+    "2026-12-25": { startMs: bjDay(2026, 12, 25), nodes: {} },
+  });
+  plugin.storeDay(bjDay(2026, 12, 26), [], SUN_0900_BJ);
+  const daily = plugin._getDaily();
+  assert.equal(daily["2026-09-01"], undefined);
+  assert.ok(daily["2026-12-25"]);
+  assert.ok(daily["2026-12-26"]);
+});
+
+test("流量清零：只清累积保留防重，旧日期不回补", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  plugin._resetState();
+  const server = mockServer({});
+  plugin._setServer(server);
+  await plugin.runReport("daily", { nowMs: SUN_0900_BJ }); // 存入 12-26 并写防重
+  assert.ok(plugin._getDaily()["2026-12-26"]);
+  assert.equal(Object.keys(plugin._getSent()).length, 1);
+
+  // 北京时间 12-27 清零
+  const r = plugin.resetAccumulated(SUN_0900_BJ);
+  assert.equal(r.reset, true);
+  assert.equal(r.clearedDays, 1);
+  assert.equal(r.cutoff, "2026-12-27");
+  assert.deepEqual(plugin._getDaily(), {});
+  assert.equal(Object.keys(plugin._getSent()).length, 1); // 防重保留
+
+  // 清零前日期不再存入累积；清零当天起可存
+  plugin.storeDay(bjDay(2026, 12, 26), [], SUN_0900_BJ);
+  assert.equal(plugin._getDaily()["2026-12-26"], undefined);
+  plugin.storeDay(bjDay(2026, 12, 27), [], SUN_0900_BJ);
+  assert.ok(plugin._getDaily()["2026-12-27"]);
+
+  // tick 不回补清零前最近 4 天
+  plugin._resetDaily();
+  await plugin.tick(Date.UTC(2026, 11, 28, 0, 0, 0)); // 周一 08:00 BJ
+  assert.equal(plugin._getDaily()["2026-12-26"], undefined);
+  assert.ok(plugin._getDaily()["2026-12-27"]); // 清零当天之后正常攒
+  plugin._resetState();
+  plugin._resetDaily();
+});
+
+test("清零双开关：两个都开才清，只开一个不清，关掉重新待命", () => {
+  plugin._resetDaily();
+  plugin._resetState();
+  plugin._setDaily({ "2026-12-26": { startMs: bjDay(2026, 12, 26), nodes: {} } });
+  const both = { resetAccumulated: true, resetConfirm: true };
+  const onlyFirst = { resetAccumulated: true, resetConfirm: false };
+  const onlySecond = { resetAccumulated: false, resetConfirm: true };
+  const off = { resetAccumulated: false, resetConfirm: false };
+  // 二次确认：只开任一个都不清
+  assert.equal(plugin.maybeResetFromConfig(onlyFirst, SUN_0900_BJ), null);
+  assert.ok(plugin._getDaily()["2026-12-26"]);
+  assert.equal(plugin.maybeResetFromConfig(onlySecond, SUN_0900_BJ), null);
+  assert.ok(plugin._getDaily()["2026-12-26"]);
+  // 两个都开才清
+  assert.ok(plugin.maybeResetFromConfig(both, SUN_0900_BJ));
+  assert.deepEqual(plugin._getDaily(), {});
+  plugin._setDaily({ "2026-12-27": { startMs: bjDay(2026, 12, 27), nodes: {} } });
+  assert.equal(plugin.maybeResetFromConfig(both, SUN_0900_BJ), null); // 一直开着不重复清
+  assert.ok(plugin._getDaily()["2026-12-27"]);
+  assert.equal(plugin.maybeResetFromConfig(onlyFirst, SUN_0900_BJ), null); // 关掉任一解除待命
+  assert.ok(plugin.maybeResetFromConfig(both, SUN_0900_BJ)); // 再都打开再次清零
+  assert.deepEqual(plugin._getDaily(), {});
+  assert.equal(plugin.maybeResetFromConfig(off, SUN_0900_BJ), null);
+  plugin._resetState();
+});
+
+test("周报清零前缺失日期不回补、按缺失标注", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  plugin._resetState();
+  const server = mockServer({});
+  plugin._setServer(server);
+  plugin.resetAccumulated(SUN_0900_BJ); // 12-27 清零，上周 12-21~27 多数在截止日前
+  const r = await plugin.runReport("weekly", { nowMs: MON_0900_BJ, dryRun: true });
+  // 只补查截止日当天 12-27，不查清零前 6 天
+  assert.equal(server.calls.filter((c) => c[0] === "public:queryMetrics").length, 1);
+  assert.match(r.text, /缺失\/不完整/);
+  assert.match(r.text, /2026-12-21/);
+  plugin._resetState();
+  plugin._resetDaily();
+});

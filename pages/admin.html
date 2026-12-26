@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>流量报告</title>
+<style>
+  body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:24px;color:#1f2937;background:transparent}
+  @media (prefers-color-scheme:dark){body{color:#e5e7eb}}
+  h1{font-size:20px;margin:0 0 8px}
+  p{font-size:14px;line-height:1.6;opacity:.85;max-width:560px}
+  button{font-size:14px;padding:8px 18px;border-radius:8px;border:1px solid #d1d5db;cursor:pointer;background:#fff;color:#111827}
+  button.danger{background:#dc2626;border-color:#dc2626;color:#fff}
+  button:disabled{opacity:.5;cursor:default}
+  #status{margin-top:14px;font-size:14px;white-space:pre-wrap}
+  .overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:10}
+  .overlay.open{display:flex}
+  .dialog{background:#fff;color:#111827;border-radius:12px;padding:22px;width:min(420px,90vw);box-shadow:0 12px 40px rgba(0,0,0,.3)}
+  .dialog h2{font-size:16px;margin:0 0 10px}
+  .dialog p{margin:0 0 18px}
+  .dialog .row{display:flex;justify-content:flex-end;gap:10px}
+</style>
+</head>
+<body>
+<h1>流量报告</h1>
+<p>清掉周报/月报的累积流量数据（daily.json），从今天起重新累积。日报照常发送，防重复发送标记保留。</p>
+<button id="resetBtn" class="danger" type="button">流量清零</button>
+<div id="status" role="status"></div>
+
+<div class="overlay" id="overlay">
+  <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlgTitle">
+    <h2 id="dlgTitle">确认清零累积流量？</h2>
+    <p>清掉后周报/月报将从今天重新累积，清零前的日期会按缺失标注。此操作不可恢复。</p>
+    <div class="row">
+      <button id="cancelBtn" type="button">取消</button>
+      <button id="confirmBtn" class="danger" type="button">确定清零</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  var overlay = document.getElementById("overlay");
+  var status = document.getElementById("status");
+  var confirmBtn = document.getElementById("confirmBtn");
+
+  document.getElementById("resetBtn").addEventListener("click", function () {
+    status.textContent = "";
+    overlay.classList.add("open");
+    confirmBtn.focus();
+  });
+  document.getElementById("cancelBtn").addEventListener("click", function () {
+    overlay.classList.remove("open");
+  });
+  overlay.addEventListener("click", function (e) {
+    if (e.target === overlay) overlay.classList.remove("open");
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape") overlay.classList.remove("open");
+  });
+
+  confirmBtn.addEventListener("click", function () {
+    confirmBtn.disabled = true;
+    status.textContent = "清零中…";
+    fetch("/api/rpc2", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "plugin:trafficReportReset",
+        params: { confirm: true }
+      })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        overlay.classList.remove("open");
+        var result = data && data.result;
+        if (result && result.reset) {
+          status.textContent = "已清零：清掉 " + result.clearedDays + " 天累积数据，从 " + result.cutoff + " 起重新累积。";
+        } else {
+          status.textContent = "清零失败：" + JSON.stringify(data && (data.error || result) || data);
+        }
+      })
+      .catch(function (err) {
+        overlay.classList.remove("open");
+        status.textContent = "清零失败：" + (err && err.message ? err.message : err);
+      })
+      .then(function () { confirmBtn.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>

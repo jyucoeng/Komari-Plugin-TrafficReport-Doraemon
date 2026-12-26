@@ -1,0 +1,163 @@
+{
+  "author": "jyucoeng",
+  "configuration": {
+    "data": [
+      {
+        "default": true,
+        "help": {
+          "en": "Send yesterday's traffic daily. Default: on.",
+          "zh_CN": "每天发送昨天流量。默认：开。"
+        },
+        "key": "dailyEnabled",
+        "name": {
+          "en": "Daily report",
+          "zh_CN": "启用日报"
+        },
+        "type": "switch"
+      },
+      {
+        "default": true,
+        "help": {
+          "en": "Send last week on Monday. Default: on.",
+          "zh_CN": "每周一发送上周（周一至周日）流量。默认：开。"
+        },
+        "key": "weeklyEnabled",
+        "name": {
+          "en": "Weekly report",
+          "zh_CN": "启用周报"
+        },
+        "type": "switch"
+      },
+      {
+        "default": false,
+        "help": {
+          "en": "Send last month on the 1st. Default: off.",
+          "zh_CN": "每月 1 号发送上个自然月流量。默认：关。"
+        },
+        "key": "monthlyEnabled",
+        "name": {
+          "en": "Monthly report",
+          "zh_CN": "启用月报"
+        },
+        "type": "switch"
+      },
+      {
+        "default": 9,
+        "help": {
+          "en": "0-23. Default: 9.",
+          "zh_CN": "0-23。错过整点会在当天后续整点补发，同一周期不重复发。默认：9。"
+        },
+        "key": "sendHour",
+        "name": {
+          "en": "Send hour (Beijing time)",
+          "zh_CN": "发送时间（北京时间，整点）"
+        },
+        "type": "number"
+      },
+      {
+        "default": "game",
+        "help": {
+          "en": "Comma/newline separated, case-insensitive. Default: game.",
+          "zh_CN": "这些分组的节点不计入报告。逗号或换行分隔，大小写不敏感；清空则全部分组都计入。默认：game。"
+        },
+        "key": "excludeGroups",
+        "name": {
+          "en": "Excluded groups",
+          "zh_CN": "排除分组"
+        },
+        "type": "string"
+      },
+      {
+        "default": "",
+        "help": {
+          "en": "Node names or UUIDs, comma/newline separated. Default: empty.",
+          "zh_CN": "单个节点不计入报告，填节点名或 uuid，逗号或换行分隔。默认：空。"
+        },
+        "key": "excludeNodes",
+        "name": {
+          "en": "Excluded nodes",
+          "zh_CN": "排除节点"
+        },
+        "type": "string"
+      },
+      {
+        "default": "system",
+        "help": {
+          "en": "system reuses panel notification channel. Default: system.",
+          "zh_CN": "system=复用面板现有通知渠道；telegram=用下方 Bot Token 直发。默认：system。"
+        },
+        "key": "channel",
+        "name": {
+          "en": "Channel",
+          "zh_CN": "发送渠道"
+        },
+        "options": "system,telegram",
+        "type": "select"
+      },
+      {
+        "default": "",
+        "help": {
+          "en": "Only for direct Telegram sending. Default: empty.",
+          "zh_CN": "仅 channel=telegram 或 system 失败回退时使用。默认：空。"
+        },
+        "key": "telegramBotToken",
+        "name": {
+          "en": "Telegram Bot Token",
+          "zh_CN": "Telegram Bot Token（直发时填）"
+        },
+        "type": "string"
+      },
+      {
+        "default": "",
+        "help": {
+          "en": "Only for direct Telegram sending. Default: empty.",
+          "zh_CN": "仅 channel=telegram 或 system 失败回退时使用。默认：空。"
+        },
+        "key": "telegramChatId",
+        "name": {
+          "en": "Telegram Chat ID",
+          "zh_CN": "Telegram Chat ID（直发时填）"
+        },
+        "type": "string"
+      },
+      {
+        "default": true,
+        "help": {
+          "en": "Requires bot token and chat id. Default: on.",
+          "zh_CN": "需同时填好 Bot Token 和 Chat ID。默认：开。"
+        },
+        "key": "fallbackToTelegram",
+        "name": {
+          "en": "Fallback to Telegram",
+          "zh_CN": "system 失败时回退直发 TG"
+        },
+        "type": "switch"
+      }
+    ],
+    "type": "managed"
+  },
+  "description": "定时发送流量日报/周报/月报。累计计数器口径防跳变虚增，可按分组或节点排除。",
+  "entry": "script.js",
+  "name": {
+    "en": "Traffic Report (personal)",
+    "zh_CN": "流量定期报告（自用）"
+  },
+  "permissions": {
+    "allowSystemRPC": true,
+    "node": true,
+    "timeout": 120
+  },
+  "short": "traffic-report-doraemon",
+  "version": "0.1.4",
+  "pages": [
+    {
+      "file": "pages/admin.html",
+      "title": {
+        "zh_CN": "流量报告",
+        "en": "Traffic Report"
+      },
+      "type": "iframe",
+      "visibility": "admin"
+    }
+  ]
+}
