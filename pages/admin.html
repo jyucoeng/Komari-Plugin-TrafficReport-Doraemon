@@ -21,7 +21,9 @@
   .dialog .row{display:flex;justify-content:flex-end;gap:10px}
   fieldset.block{border:1px solid #d1d5db;border-radius:12px;padding:14px 16px 16px;margin:16px 0 0}
   fieldset.block legend{font-size:14px;font-weight:600;padding:0 6px}
-  @media (prefers-color-scheme:dark){fieldset.block{border-color:#4b5563}}
+  .preview{border:1px dashed #9ca3af;border-radius:12px;padding:12px 16px;margin-top:16px;font-size:14px;line-height:1.7}
+  .preview .preview-title{font-weight:600}
+  @media (prefers-color-scheme:dark){fieldset.block{border-color:#4b5563}.preview{border-color:#6b7280}}
 </style>
 </head>
 <body>
@@ -36,6 +38,7 @@
 <legend>按节点排除</legend>
 <div id="exclNodeList">加载中…</div>
 </fieldset>
+<div id="exclPreview" class="preview" aria-live="polite">当前勾选预览：加载中…</div>
 <button id="saveExclBtn" type="button" style="margin-top:12px">保存排除勾选</button>
 <div id="exclStatus" role="status" style="margin-top:10px;font-size:14px"></div>
 <h2 style="font-size:16px;margin:28px 0 8px">流量清零</h2>
@@ -110,6 +113,9 @@
   var exclGroupList = document.getElementById("exclGroupList");
   var exclNodeList = document.getElementById("exclNodeList");
   var exclStatus = document.getElementById("exclStatus");
+  var exclPreview = document.getElementById("exclPreview");
+  var allNodes = null; // 加载成功后保存全部节点，供预览计算
+  var savedSnapshot = null; // 已保存勾选的快照（小写排序后拼接），用于判断未保存修改
   function rpc(method, params) {
     return fetch("/api/rpc2", {
       method: "POST", credentials: "include",
@@ -122,6 +128,55 @@
   }
   function esc(t) { return String(t == null ? "" : t).replace(/[&<>"']/g, function (c) {
     return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function currentChecked() {
+    var uuids = [], groups = [];
+    exclNodeList.querySelectorAll(".excl-node:checked").forEach(function (el) { uuids.push(el.value); });
+    exclGroupList.querySelectorAll(".excl-group:checked").forEach(function (el) { groups.push(el.value); });
+    return { uuids: uuids, groups: groups };
+  }
+  function snapshotOf(sel) {
+    return sel.groups.map(function (g) { return g.toLowerCase(); }).sort().join("\n") + "\n--\n" +
+      sel.uuids.map(function (u) { return u.toLowerCase(); }).sort().join("\n");
+  }
+  // 勾选一变化就重算预览：勾了哪些分组/节点、实际共排除哪几台（分组覆盖的节点去重）
+  function renderPreview() {
+    if (!allNodes) return;
+    var sel = currentChecked();
+    var groupSet = {}, uuidSet = {};
+    sel.groups.forEach(function (g) { groupSet[g.toLowerCase()] = true; });
+    sel.uuids.forEach(function (u) { uuidSet[u.toLowerCase()] = true; });
+    var byGroupCount = {}, nodeByUuid = {};
+    allNodes.forEach(function (n) {
+      var g = n.group || "（无分组）";
+      byGroupCount[g] = (byGroupCount[g] || 0) + 1;
+      nodeByUuid[String(n.uuid).toLowerCase()] = n;
+    });
+    var effective = allNodes.filter(function (n) {
+      return groupSet[String(n.group || "（无分组）").toLowerCase()] || uuidSet[String(n.uuid).toLowerCase()];
+    }).sort(function (a, b) {
+      return String(a.group || "").localeCompare(String(b.group || "")) ||
+        String(a.name).localeCompare(String(b.name));
+    });
+    var unsaved = savedSnapshot !== null && snapshotOf(sel) !== savedSnapshot;
+    var html = '<div class="preview-title">当前勾选预览' + (unsaved ? "（未保存，保存后生效）" : "（与已保存一致）") + "</div>";
+    html += "<div>将排除分组（" + sel.groups.length + " 个）：" + (sel.groups.length
+      ? sel.groups.map(function (g) { return esc(g) + "（" + (byGroupCount[g] || 0) + " 台）"; }).join("、")
+      : "无") + "</div>";
+    html += "<div>单独勾选节点（" + sel.uuids.length + " 个）：" + (sel.uuids.length
+      ? sel.uuids.map(function (u) {
+          var n = nodeByUuid[u.toLowerCase()];
+          return esc(n ? (n.name || n.uuid) : u);
+        }).join("、")
+      : "无") + "</div>";
+    html += "<div>实际共排除（" + effective.length + " 台）：" + (effective.length
+      ? effective.map(function (n) {
+          return esc(n.name || n.uuid) + ' <span style="opacity:.6;font-size:12px">[' + esc(n.group || "无分组") + "]</span>";
+        }).join("、")
+      : "无，全部节点都计入报告") + "</div>";
+    exclPreview.innerHTML = html;
+  }
+  exclGroupList.addEventListener("change", renderPreview);
+  exclNodeList.addEventListener("change", renderPreview);
   Promise.all([rpc("common:getNodes"), rpc("plugin:trafficReportGetExclusions")])
     .then(function (res) {
       var raw = res[0] || {};
@@ -158,22 +213,28 @@
       });
       nodeHtml += "</div>";
       exclNodeList.innerHTML = nodes.length ? nodeHtml : "没有节点。";
+      allNodes = nodes;
+      savedSnapshot = snapshotOf(currentChecked());
+      renderPreview();
     })
     .catch(function (err) {
       var msg = "加载失败：" + (err && err.message ? err.message : err);
       exclGroupList.textContent = msg;
       exclNodeList.textContent = msg;
+      exclPreview.textContent = "当前勾选预览：加载失败，无法预览。";
     });
   document.getElementById("saveExclBtn").addEventListener("click", function () {
-    var uuids = [], groups = [];
-    exclNodeList.querySelectorAll(".excl-node:checked").forEach(function (el) { uuids.push(el.value); });
-    exclGroupList.querySelectorAll(".excl-group:checked").forEach(function (el) { groups.push(el.value); });
+    var sel = currentChecked();
     exclStatus.textContent = "保存中…";
-    rpc("plugin:trafficReportSetExclusions", { uuids: uuids, groups: groups })
+    rpc("plugin:trafficReportSetExclusions", { uuids: sel.uuids, groups: sel.groups })
       .then(function (r) {
-        exclStatus.textContent = r && r.saved
-          ? "已保存：排除 " + r.groups.length + " 个分组、" + r.uuids.length + " 个节点，下次发送生效。"
-          : "保存失败：" + JSON.stringify(r);
+        if (r && r.saved) {
+          savedSnapshot = snapshotOf({ uuids: r.uuids, groups: r.groups });
+          renderPreview();
+          exclStatus.textContent = "已保存：排除 " + r.groups.length + " 个分组、" + r.uuids.length + " 个节点，下次发送生效。";
+        } else {
+          exclStatus.textContent = "保存失败：" + JSON.stringify(r);
+        }
       })
       .catch(function (err) { exclStatus.textContent = "保存失败：" + (err && err.message ? err.message : err); });
   });

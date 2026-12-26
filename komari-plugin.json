@@ -148,7 +148,7 @@
     "timeout": 120
   },
   "short": "traffic-report-doraemon",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "pages": [
     {
       "file": "pages/admin.html",
