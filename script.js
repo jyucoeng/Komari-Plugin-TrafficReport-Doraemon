@@ -232,7 +232,8 @@ function formatBytes(bytes) {
 
 const KIND_LABEL = { daily: "日报", weekly: "周报", monthly: "月报" };
 
-function buildReport(kind, range, stats, skippedCount, incompleteDays) {
+// resetAtMsValue：最近一次清零时刻；清零过才在报告里显示一行清零时间，没清零不显示
+function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMsValue) {
   const sorted = [...stats].sort((a, b) => b.total - a.total);
   const sumUp = sorted.reduce((s, x) => s + x.up, 0);
   const sumDown = sorted.reduce((s, x) => s + x.down, 0);
@@ -241,6 +242,9 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays) {
     "总计 ↑ " + formatBytes(sumUp) + " ↓ " + formatBytes(sumDown) + " = " + formatBytes(sumUp + sumDown) +
       "（" + sorted.length + " 台" + (skippedCount ? "，已排除 " + skippedCount + " 台" : "") + "）",
   ];
+  if (resetAtMsValue != null && Number.isFinite(resetAtMsValue)) {
+    lines.push("清零时间：" + fmtBeijing(resetAtMsValue) + "（北京时间）");
+  }
   if (incompleteDays && incompleteDays.length) {
     lines.push("⚠️ 以下日期数据缺失/不完整（指标已过期且无累积记录），未计入或只计入部分：" + incompleteDays.join("、"));
   }
@@ -747,7 +751,7 @@ async function runReport(kind, options) {
     ({ stats, incompleteDays, effectiveRange } = await statsForRange(range, included, config, nowMs));
     if (effectiveRange) displayRange = effectiveRange;
   }
-  const text = buildReport(kind, displayRange, stats, skipped.length, incompleteDays);
+  const text = buildReport(kind, displayRange, stats, skipped.length, incompleteDays, resetAtMs());
 
   if (opts.dryRun) return { dryRun: true, marker, text, stats, skipped: skipped.length };
 

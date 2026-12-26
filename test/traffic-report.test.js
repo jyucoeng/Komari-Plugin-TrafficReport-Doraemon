@@ -604,3 +604,18 @@ test("手动发送 force 不写 sent 标记，定时照常发", async () => {
   const r2 = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
   assert.equal(r2.skipped, true);
 });
+
+test("TG 报告清零时间行：没清零不显示，清零后日报/周报/月报都显示", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  plugin._setServer(mockServer({}));
+  for (const kind of ["daily", "weekly", "monthly"]) {
+    const r = await plugin.runReport(kind, { nowMs: SUN_0900_BJ, dryRun: true });
+    assert.doesNotMatch(r.text, /清零时间/);
+  }
+  plugin.resetAccumulated(SUN_0900_BJ); // 2026-12-27 09:00 北京时间清零
+  for (const kind of ["daily", "weekly", "monthly"]) {
+    const r = await plugin.runReport(kind, { nowMs: SUN_0900_BJ, dryRun: true });
+    assert.match(r.text, /清零时间：2026-12-27 09:00（北京时间）/);
+  }
+  plugin._resetState(); plugin._resetDaily();
+});
