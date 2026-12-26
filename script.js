@@ -23,7 +23,9 @@ const DEFAULTS = {
   dailyEnabled: true,
   weeklyEnabled: true,
   monthlyEnabled: false,
-  sendHour: 9, // 北京时间几点发送（整点检查，错过整点当天补发）
+  dailyHour: 9, // 日报北京时间几点发送（整点检查，错过整点当天补发）
+  weeklyHour: 9, // 周报发送整点
+  monthlyHour: 9, // 月报发送整点
   channel: "system", // system=复用面板通知渠道；telegram=直发 Bot API
   telegramBotToken: "",
   telegramChatId: "",
@@ -409,6 +411,13 @@ async function getConfig() {
   if (server && server.getConfig) {
     try { saved = (await server.getConfig()) || {}; } catch (e) { saved = {}; }
   }
+  // 旧版统一 sendHour 迁移：新三项没保存过时都沿用旧值
+  if (saved.sendHour != null) {
+    for (const k of ["dailyHour", "weeklyHour", "monthlyHour"]) {
+      if (saved[k] == null) saved[k] = saved.sendHour;
+    }
+  }
+  delete saved.sendHour;
   const config = Object.assign({}, DEFAULTS, saved);
   const checked = getExclusions();
   config.excludeUuids = checked.uuids;
@@ -610,7 +619,7 @@ async function runReport(kind, options) {
   return { sent: true, via, marker, text };
 }
 
-// 每小时检查一次：北京时间到了 sendHour 且本周期未发就发（错过整点当天补发，
+// 每小时检查一次：北京时间到了各自发送整点且本周期未发就发（错过整点当天补发，
 // 防重标记保证不重复）。这样不依赖插件 cron 的时区（实测按 UTC 跑）。
 async function tick(nowMs) {
   const config = await getConfig();
@@ -625,12 +634,14 @@ async function tick(nowMs) {
       console.log("[traffic-report] collectRecentDays failed: " + (err && err.message));
     }
   }
-  const sendHour = Math.min(23, Math.max(0, Number(config.sendHour) || 0));
-  if (parts.hour < sendHour) return [];
+  const hourOf = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(23, Math.max(0, Math.floor(n))) : 9;
+  };
   const due = [];
-  if (config.dailyEnabled) due.push("daily");
-  if (config.weeklyEnabled && parts.dow === 1) due.push("weekly"); // 周一发上周
-  if (config.monthlyEnabled && parts.date === 1) due.push("monthly"); // 1 号发上月
+  if (config.dailyEnabled && parts.hour >= hourOf(config.dailyHour)) due.push("daily");
+  if (config.weeklyEnabled && parts.dow === 1 && parts.hour >= hourOf(config.weeklyHour)) due.push("weekly"); // 周一发上周
+  if (config.monthlyEnabled && parts.date === 1 && parts.hour >= hourOf(config.monthlyHour)) due.push("monthly"); // 1 号发上月
   const results = [];
   for (const kind of due) {
     try {

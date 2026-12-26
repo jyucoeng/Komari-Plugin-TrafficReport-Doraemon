@@ -414,3 +414,23 @@ test("勾选排除按 uuid（重名只排除勾的那台）+ 勾选分组", () =
   assert.equal(legacy.included.length, 4);
   plugin._resetExclusions();
 });
+
+test("tick：日报/周报独立时间，旧 sendHour 迁移", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetExclusions();
+  // 日报 8 点、周报 10 点：周一 09:00 只发日报，10:00 发周报
+  let server = mockServer({ dailyHour: 8, weeklyHour: 10, monthlyHour: 9 });
+  plugin._setServer(server);
+  let results = await plugin.tick(MON_0900_BJ);
+  assert.equal(results.length, 1);
+  assert.match(results[0].marker, /daily/);
+  results = await plugin.tick(MON_0900_BJ + 3600000);
+  assert.equal(results.length, 2);
+  assert.ok(results.some((r) => /weekly/.test(r.marker) && r.sent));
+  // 旧 sendHour=8 迁移到三项：08:00 即发日报+周报
+  plugin._resetSent(); plugin._resetDaily();
+  server = mockServer({ sendHour: 8 });
+  plugin._setServer(server);
+  results = await plugin.tick(Date.UTC(2026, 11, 28, 0, 0, 0)); // 周一 08:00 BJ
+  assert.equal(results.length, 2);
+  assert.ok(results.every((r) => r.sent));
+});
