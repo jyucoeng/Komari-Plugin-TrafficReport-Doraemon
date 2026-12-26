@@ -303,7 +303,7 @@ function sentStore() {
 function dailyStore() {
   return jsonStore("daily.json", () => memoryDaily, (data) => { memoryDaily = data; });
 }
-// state.json：清零状态（开关待命标记 + 清零截止日），与防重 sent.json 分开存
+// state.json：清零状态（开关待命标记 + 最近一次清零时刻），与防重 sent.json 分开存
 function stateStore() {
   return jsonStore("state.json", () => memoryState, (data) => { memoryState = data; });
 }
@@ -328,24 +328,48 @@ function setExclusions(params) {
 }
 
 // 流量清零：只清累积 daily.json，保留 sent.json 防重标记。
-// 记下清零截止日（清零当天北京时间 00:00）：截止日之前的日期不再回补
-// 存入累积，否则 tick 补最近 4 天、周报补缺日会把刚清掉的数据加回来；
-// 周报/月报里截止日前的日期按缺失标注。从清零当天起重新累积。
+// 记住最近一次清零的精确时刻 resetAt（持久存 state.json，重启/升级不丢，
+// 再次清零覆盖为最新时刻）：本周内清零，周报从清零时刻起算；本月内清零，
+// 月报从清零时刻起算。清零时刻之前的流量不计入、不回补——否则 tick 补
+// 最近 4 天、周/月报补缺日、今天实时查询都会把刚清掉的数据加回来，
+// 清零后周报/月报当前也不会是 0。清零当天只累积清零时刻之后那一段。
 function resetAccumulated(nowMs) {
   const now = nowMs != null ? nowMs : Date.now();
   const clearedDays = Object.keys(dailyStore().read() || {}).length;
   dailyStore().write({});
   const state = stateStore().read() || {};
-  state.resetCutoffMs = beijingDayStartMs(now);
+  state.resetCutoffMs = beijingDayStartMs(now); // 兼容旧版字段
+  state.resetAtMs = now;
   state.resetAt = new Date(now).toISOString();
   stateStore().write(state);
-  console.log("[traffic-report] accumulated traffic reset, cleared " + clearedDays + " day(s)");
-  return { reset: true, clearedDays, cutoff: dateKey(state.resetCutoffMs) };
+  console.log("[traffic-report] accumulated traffic reset at " + fmtBeijing(now) + " (Beijing), cleared " + clearedDays + " day(s)");
+  return { reset: true, clearedDays, cutoff: dateKey(state.resetCutoffMs), resetAt: state.resetAt, resetAtBeijing: fmtBeijing(now) };
+}
+
+// 最近一次清零的精确时刻（epoch ms）；旧版只存了 resetAt ISO / 截止日时也能读
+function resetAtMs() {
+  const state = stateStore().read() || {};
+  if (typeof state.resetAtMs === "number" && Number.isFinite(state.resetAtMs)) return state.resetAtMs;
+  const parsed = state.resetAt ? Date.parse(state.resetAt) : NaN;
+  if (Number.isFinite(parsed)) return parsed;
+  return typeof state.resetCutoffMs === "number" ? state.resetCutoffMs : null;
 }
 
 function resetCutoffMs() {
-  const state = stateStore().read() || {};
-  return typeof state.resetCutoffMs === "number" ? state.resetCutoffMs : null;
+  const at = resetAtMs();
+  return at == null ? null : beijingDayStartMs(at);
+}
+
+// 某日累积记录是否可信：清零当天只认「清零时刻之后那一段」的记录
+// （partialFromMs 与最近清零时刻一致）；旧版存的清零当天整日记录含
+// 清零前流量，不能用，要删掉按清零时刻重新查那一段。
+function storedDayUsable(dayStartMs, record) {
+  if (!record || !record.nodes) return false;
+  const at = resetAtMs();
+  if (at == null) return true;
+  if (dayStartMs + DAY_MS <= at) return false; // 整日在清零前
+  if (dayStartMs < at && record.partialFromMs !== at) return false; // 清零当天但不是清零后那段
+  return true;
 }
 
 // 配置双开关触发清零（二次确认防误操作）：面板保存配置会自动重载插件，
@@ -376,11 +400,12 @@ function maybeResetFromConfig(config, nowMs) {
 // 累积保留天数：月报要本月全月，留 70 天足够
 const DAILY_KEEP_DAYS = 70;
 
-// 把某日各节点流量存入累积（同日重复计算直接覆盖，以最新口径为准）
-function storeDay(dayStartMs, stats, nowMs) {
-  // 清零截止日之前的日期不存入累积（日报照常发送，只是不再累积旧数据）
-  const resetCutoff = resetCutoffMs();
-  if (resetCutoff != null && dayStartMs < resetCutoff) return dailyStore().read() || {};
+// 把某日各节点流量存入累积（同日重复计算直接覆盖，以最新口径为准）。
+// options.partialFromMs：清零当天只存清零时刻之后那一段时标明起始时刻。
+function storeDay(dayStartMs, stats, nowMs, options) {
+  // 整日在清零时刻之前的不存入累积（日报照常发送，只是不再累积旧数据）
+  const resetAt = resetAtMs();
+  if (resetAt != null && dayStartMs + DAY_MS <= resetAt) return dailyStore().read() || {};
   const store = dailyStore();
   const all = store.read() || {};
   const nodes = {};
@@ -396,6 +421,9 @@ function storeDay(dayStartMs, stats, nowMs) {
     nodes,
     updatedAt: new Date(nowMs != null ? nowMs : Date.now()).toISOString(),
   };
+  if (options && options.partialFromMs != null) {
+    all[dateKey(dayStartMs)].partialFromMs = options.partialFromMs;
+  }
   // 清理过旧日期
   const cutoff = dateKey(beijingDayStartMs(nowMs != null ? nowMs : Date.now()) - DAILY_KEEP_DAYS * DAY_MS);
   for (const key of Object.keys(all)) if (key < cutoff) delete all[key];
@@ -516,20 +544,37 @@ async function fetchSeries(kind, range, uuids) {
 
 // 查某一天（北京时间）各节点流量
 async function fetchDayStats(dayStartMs, included) {
-  const range = { startMs: dayStartMs, endMs: dayStartMs + DAY_MS };
+  return fetchRangeStats(dayStartMs, dayStartMs + DAY_MS, included);
+}
+
+// 查任意区间各节点流量（清零当天查清零时刻到当天结束那一段）
+async function fetchRangeStats(startMs, endMs, included) {
+  const range = { startMs, endMs };
   const series = await fetchSeries("daily", range, included.map((n) => n.uuid));
   return summarize(series, included, range.startMs, range.endMs);
+}
+
+// 某日应累积的区间：清零当天从清零时刻起，其余整日；整日在清零前返回 null
+function accumulateRangeForDay(dayStartMs) {
+  const resetAt = resetAtMs();
+  if (resetAt != null && dayStartMs + DAY_MS <= resetAt) return null;
+  const startMs = resetAt != null && dayStartMs < resetAt ? resetAt : dayStartMs;
+  return { startMs, endMs: dayStartMs + DAY_MS, partialFromMs: startMs > dayStartMs ? startMs : null };
 }
 
 // 计算某日并存入累积；已有完整记录则跳过（除非 force 覆盖）
 async function collectDay(dayStartMs, included, options) {
   const opts = options || {};
+  const range = accumulateRangeForDay(dayStartMs);
+  if (!range) return { day: dateKey(dayStartMs), skipped: true, reason: "before-reset" };
   const existing = (dailyStore().read() || {})[dateKey(dayStartMs)];
-  if (existing && !opts.force && Object.values(existing.nodes || {}).some((n) => n.complete)) {
+  if (existing && storedDayUsable(dayStartMs, existing) && !opts.force &&
+      Object.values(existing.nodes || {}).some((n) => n.complete)) {
     return { day: dateKey(dayStartMs), skipped: true };
   }
-  const stats = await fetchDayStats(dayStartMs, included);
-  storeDay(dayStartMs, stats, opts.nowMs);
+  // 清零当天只查清零时刻之后那一段，存入累积也只存这一段
+  const stats = await fetchRangeStats(range.startMs, range.endMs, included);
+  storeDay(dayStartMs, stats, opts.nowMs, { partialFromMs: range.partialFromMs });
   return { day: dateKey(dayStartMs), stats };
 }
 
@@ -540,12 +585,13 @@ async function collectRecentDays(config, nowMs) {
   const todayStart = beijingDayStartMs(nowMs);
   const all = dailyStore().read() || {};
   const wanted = [];
-  const cutoff = resetCutoffMs();
+  const resetAt = resetAtMs();
   for (let i = 1; i <= BACKFILL_DAYS; i += 1) {
     const dayStart = todayStart - i * DAY_MS;
-    if (cutoff != null && dayStart < cutoff) continue; // 清零前的日期不回补
+    if (resetAt != null && dayStart + DAY_MS <= resetAt) continue; // 整日在清零前不回补
     const record = all[dateKey(dayStart)];
-    if (!record || !Object.values(record.nodes || {}).some((n) => n.complete)) wanted.push(dayStart);
+    if (!storedDayUsable(dayStart, record) ||
+        !Object.values(record.nodes || {}).some((n) => n.complete)) wanted.push(dayStart);
   }
   if (!wanted.length) return [];
   const nodes = await fetchNodes();
@@ -563,33 +609,43 @@ async function collectRecentDays(config, nowMs) {
 }
 
 // 周报/月报取数：完整日优先累积日数据求和，缺失日期逐日查指标补并存入累积；
-// 今天未完，实时查截至当前时刻合并，不存入累积（避免把半天当完整日）
+// 今天未完，实时查截至当前时刻合并，不存入累积（避免把半天当完整日）。
+// 本周期内清过零的，从最近清零时刻起算：清零前完整日不查不补、也不标缺失，
+// 清零当天只算清零时刻之后那一段（累积里存的也是这一段），今天实时查同样
+// 从清零时刻起——清零后立刻发周报/月报，当前就是 0。
 async function statsForRange(range, included, config, nowMs) {
   const todayStart = beijingDayStartMs(nowMs);
-  const completeRange = { startMs: range.startMs, endMs: Math.min(range.endMs, todayStart) };
+  const resetAt = resetAtMs();
+  const effectiveStartMs = resetAt != null ? Math.max(range.startMs, resetAt) : range.startMs;
+  const effectiveRange = { startMs: effectiveStartMs, endMs: range.endMs };
+  // 清零当天若存的是旧版整日记录（含清零前流量），先删掉，改为按清零时刻补查那一段
+  if (resetAt != null && effectiveStartMs === resetAt && resetAt < todayStart) {
+    const resetDayStart = beijingDayStartMs(resetAt);
+    const all = dailyStore().read() || {};
+    const record = all[dateKey(resetDayStart)];
+    if (record && !storedDayUsable(resetDayStart, record)) {
+      delete all[dateKey(resetDayStart)];
+      dailyStore().write(all);
+    }
+  }
+  const completeRange = { startMs: effectiveStartMs, endMs: Math.min(range.endMs, todayStart) };
   let { stats, missingDays, incompleteDays } = aggregateStoredDays(
     dailyStore().read() || {}, completeRange, included, config,
   );
-  const cutoff = resetCutoffMs();
-  const fetchable = missingDays.filter((d) => cutoff == null || d >= cutoff);
-  const clearedDays = missingDays.filter((d) => cutoff != null && d < cutoff);
-  if (fetchable.length) {
-    for (const dayStart of fetchable) {
-      const dayStats = await fetchDayStats(dayStart, included);
-      storeDay(dayStart, dayStats, nowMs);
+  if (missingDays.length) {
+    for (const dayStart of missingDays) {
+      const dayRange = accumulateRangeForDay(dayStart);
+      if (!dayRange) continue; // 整日在清零前：不回补
+      const dayStats = await fetchRangeStats(dayRange.startMs, dayRange.endMs, included);
+      storeDay(dayStart, dayStats, nowMs, { partialFromMs: dayRange.partialFromMs });
     }
     ({ stats, missingDays, incompleteDays } = aggregateStoredDays(
       dailyStore().read() || {}, completeRange, included, config,
     ));
   }
-  // 清零前的缺失日期不回补，在报告里按缺失标注
-  for (const dayStart of clearedDays) {
-    const key = dateKey(dayStart);
-    if (!incompleteDays.includes(key)) incompleteDays.push(key);
-  }
   incompleteDays.sort();
-  if (range.endMs > todayStart) {
-    const partialRange = { startMs: Math.max(range.startMs, todayStart), endMs: range.endMs };
+  if (range.endMs > todayStart && effectiveStartMs < range.endMs) {
+    const partialRange = { startMs: Math.max(effectiveStartMs, todayStart), endMs: range.endMs };
     const series = await fetchSeries("daily", partialRange, included.map((n) => n.uuid));
     const partial = summarize(series, included, partialRange.startMs, partialRange.endMs);
     const byUuid = new Map(stats.map((x) => [x.uuid, x]));
@@ -599,7 +655,7 @@ async function statsForRange(range, included, config, nowMs) {
       agg.up += item.up; agg.down += item.down; agg.total += item.total; agg.samples += item.samples;
     }
   }
-  return { stats, incompleteDays };
+  return { stats, incompleteDays, effectiveRange };
 }
 
 async function sendViaSystem(text) {
@@ -669,17 +725,29 @@ async function runReport(kind, options) {
   const { included, skipped } = filterNodes(nodes, config);
   let stats;
   let incompleteDays = [];
+  let displayRange = range;
   if (kind === "daily") {
     stats = await fetchDayStats(range.startMs, included);
     // 日报计算时把当日各节点流量存入累积，供周报/月报求和
-    // （dryRun 预览同样存，数据本身有效；发送失败也不影响累积）
-    storeDay(range.startMs, stats, nowMs);
+    // （dryRun 预览同样存，数据本身有效；发送失败也不影响累积）。
+    // 若昨天正是清零当天，日报照常发整日，但存入累积的只能是清零时刻
+    // 之后那一段，否则周报/月报会把清零前流量加回来。
+    const dayRange = accumulateRangeForDay(range.startMs);
+    if (dayRange && dayRange.partialFromMs != null) {
+      const partialStats = await fetchRangeStats(dayRange.startMs, dayRange.endMs, included);
+      storeDay(range.startMs, partialStats, nowMs, { partialFromMs: dayRange.partialFromMs });
+    } else if (dayRange) {
+      storeDay(range.startMs, stats, nowMs);
+    }
     if (!stats.some((s) => s.complete)) incompleteDays = [dateKey(range.startMs)];
   } else {
-    // 周报/月报：指标保留期约 4 天不够整周期，用累积日数据求和、缺日补查
-    ({ stats, incompleteDays } = await statsForRange(range, included, config, nowMs));
+    // 周报/月报：指标保留期约 4 天不够整周期，用累积日数据求和、缺日补查；
+    // 本周期内清过零的从清零时刻起算，报告时间范围也从清零时刻显示
+    let effectiveRange;
+    ({ stats, incompleteDays, effectiveRange } = await statsForRange(range, included, config, nowMs));
+    if (effectiveRange) displayRange = effectiveRange;
   }
-  const text = buildReport(kind, range, stats, skipped.length, incompleteDays);
+  const text = buildReport(kind, displayRange, stats, skipped.length, incompleteDays);
 
   if (opts.dryRun) return { dryRun: true, marker, text, stats, skipped: skipped.length };
 
@@ -786,7 +854,7 @@ if (typeof module !== "undefined" && module.exports) {
     timeToMinutes, weekdayOf,
     dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, splitMessage,
     storeDay, aggregateStoredDays, collectDay, collectRecentDays, statsForRange,
-    resetAccumulated, maybeResetFromConfig, resetCutoffMs, getExclusions, setExclusions,
+    resetAccumulated, maybeResetFromConfig, resetCutoffMs, resetAtMs, getExclusions, setExclusions,
     runReport, tick, load, unload,
     _setServer(s) { server = s; },
     _resetSent() { memorySent = {}; },
