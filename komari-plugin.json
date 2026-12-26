@@ -16,17 +16,17 @@
         "type": "switch"
       },
       {
-        "default": 9,
+        "default": "09:00",
         "help": {
-          "en": "0-23 Beijing time. Default: 9.",
-          "zh_CN": "北京时间 0-23 整点。错过整点会在当天后续整点补发，同一周期不重复发。默认：9。"
+          "en": "HH:MM, e.g. 09:05. Default: 09:00.",
+          "zh_CN": "几点几分，HH:MM 如 09:05。错过时刻当天后续补发，同一周期不重复发。默认：09:00。"
         },
-        "key": "dailyHour",
+        "key": "dailyTime",
         "name": {
-          "en": "Daily send hour (Beijing time)",
-          "zh_CN": "日报发送时间（北京时间，整点）"
+          "en": "Daily send time (Beijing time)",
+          "zh_CN": "日报发送时间（北京时间）"
         },
-        "type": "number"
+        "type": "string"
       },
       {
         "default": true,
@@ -42,17 +42,31 @@
         "type": "switch"
       },
       {
-        "default": 9,
+        "default": "周一",
         "help": {
-          "en": "0-23 Beijing time. Default: 9.",
-          "zh_CN": "北京时间 0-23 整点。错过整点会在当天后续整点补发，同一周期不重复发。默认：9。"
+          "en": "Weekday to send last week. Default: Monday.",
+          "zh_CN": "星期几发送上周流量。错过那天本周内后续补发。默认：周一。"
         },
-        "key": "weeklyHour",
+        "key": "weeklyDay",
         "name": {
-          "en": "Weekly send hour (Beijing time)",
-          "zh_CN": "周报发送时间（北京时间，整点）"
+          "en": "Weekly send weekday",
+          "zh_CN": "周报发送星期"
         },
-        "type": "number"
+        "options": "周一,周二,周三,周四,周五,周六,周日",
+        "type": "select"
+      },
+      {
+        "default": "09:00",
+        "help": {
+          "en": "HH:MM, e.g. 09:05. Default: 09:00.",
+          "zh_CN": "几点几分，HH:MM 如 09:05。同一周期不重复发。默认：09:00。"
+        },
+        "key": "weeklyTime",
+        "name": {
+          "en": "Weekly send time (Beijing time)",
+          "zh_CN": "周报发送时间（北京时间）"
+        },
+        "type": "string"
       },
       {
         "default": false,
@@ -68,17 +82,30 @@
         "type": "switch"
       },
       {
-        "default": 9,
+        "default": 1,
         "help": {
-          "en": "0-23 Beijing time. Default: 9.",
-          "zh_CN": "北京时间 0-23 整点。错过整点会在当天后续整点补发，同一周期不重复发。默认：9。"
+          "en": "Day of month, 1-31. Default: 1.",
+          "zh_CN": "每月几号发送上月流量，1-31，超过当月天数按月末。错过那天本月内后续补发。默认：1。"
         },
-        "key": "monthlyHour",
+        "key": "monthlyDay",
         "name": {
-          "en": "Monthly send hour (Beijing time)",
-          "zh_CN": "月报发送时间（北京时间，整点）"
+          "en": "Monthly send day",
+          "zh_CN": "月报发送日期（几号）"
         },
         "type": "number"
+      },
+      {
+        "default": "09:00",
+        "help": {
+          "en": "HH:MM, e.g. 09:05. Default: 09:00.",
+          "zh_CN": "几点几分，HH:MM 如 09:05。同一周期不重复发。默认：09:00。"
+        },
+        "key": "monthlyTime",
+        "name": {
+          "en": "Monthly send time (Beijing time)",
+          "zh_CN": "月报发送时间（北京时间）"
+        },
+        "type": "string"
       },
       {
         "default": "system",
@@ -139,25 +166,25 @@
   "description": "定时发送流量日报/周报/月报。累计计数器口径防跳变虚增，排除在管理页面勾选分组/节点。",
   "entry": "script.js",
   "name": {
-    "en": "Traffic Report (personal)",
-    "zh_CN": "流量定期报告（自用）"
+    "en": "Traffic Report (Doraemon)",
+    "zh_CN": "流量定期报告（Doraemon版）"
   },
+  "pages": [
+    {
+      "file": "pages/admin.html",
+      "title": {
+        "en": "Traffic Report (Doraemon)",
+        "zh_CN": "流量定期报告（Doraemon版）"
+      },
+      "type": "iframe",
+      "visibility": "admin"
+    }
+  ],
   "permissions": {
     "allowSystemRPC": true,
     "node": true,
     "timeout": 120
   },
   "short": "traffic-report-doraemon",
-  "version": "0.3.0",
-  "pages": [
-    {
-      "file": "pages/admin.html",
-      "title": {
-        "zh_CN": "流量报告",
-        "en": "Traffic Report"
-      },
-      "type": "iframe",
-      "visibility": "admin"
-    }
-  ]
+  "version": "0.3.1"
 }

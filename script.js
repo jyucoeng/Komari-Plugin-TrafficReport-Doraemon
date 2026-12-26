@@ -1,4 +1,4 @@
-// 流量定期报告（自用版）
+// 流量定期报告（Doraemon版）
 // 口径与主题 v1.0.51 一致：查累计计数器 net.total.up/down（last 聚合），
 // 只计「超过已见最大值」的增量。共享宿主节点计数器在两套值之间跳变、
 // 或重启回落再涨回旧值，都不会重复计入，避免日报虚增到 TB 级。
@@ -23,9 +23,11 @@ const DEFAULTS = {
   dailyEnabled: true,
   weeklyEnabled: true,
   monthlyEnabled: false,
-  dailyHour: 9, // 日报北京时间几点发送（整点检查，错过整点当天补发）
-  weeklyHour: 9, // 周报发送整点
-  monthlyHour: 9, // 月报发送整点
+  dailyTime: "09:00", // 日报北京时间几点几分发送（每分钟检查，错过当天补发）
+  weeklyDay: "周一", // 周报星期几发送（周一~周日）
+  weeklyTime: "09:00", // 周报几点几分发送
+  monthlyDay: 1, // 月报每月几号发送（1-31，超过当月天数按月末）
+  monthlyTime: "09:00", // 月报几点几分发送
   channel: "system", // system=复用面板通知渠道；telegram=直发 Bot API
   telegramBotToken: "",
   telegramChatId: "",
@@ -91,7 +93,30 @@ function beijingParts(nowMs) {
     date: d.getUTCDate(),
     dow: d.getUTCDay(), // 0=周日
     hour: d.getUTCHours(),
+    minute: d.getUTCMinutes(),
   };
+}
+
+// "HH:MM" -> 当天分钟数；也兼容旧版整点数字 9 / "9"。无效回退 09:00
+function timeToMinutes(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return Math.min(23, Math.max(0, Math.floor(value))) * 60;
+  }
+  const m = /^\s*(\d{1,2})(?:\s*[:：]\s*(\d{1,2}))?\s*$/.exec(String(value == null ? "" : value));
+  if (!m) return 9 * 60;
+  const hour = Math.min(23, Math.max(0, Number(m[1])));
+  const minute = Math.min(59, Math.max(0, Number(m[2] || 0)));
+  return hour * 60 + minute;
+}
+
+// 星期配置 -> 周一=1 ... 周日=7；兼容中文与数字，无效回退周一
+function weekdayOf(value) {
+  const map = { "周一": 1, "周二": 2, "周三": 3, "周四": 4, "周五": 5, "周六": 6, "周日": 7, "周天": 7,
+    mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6, sun: 7 };
+  const key = String(value == null ? "" : value).trim().toLowerCase();
+  if (map[key]) return map[key];
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 1 && n <= 7 ? Math.floor(n) : 1;
 }
 
 // 上一个完整周期：日报=昨天， 周报=上周一到本周一，月报=上个自然月
@@ -439,11 +464,17 @@ async function getConfig() {
   if (server && server.getConfig) {
     try { saved = (await server.getConfig()) || {}; } catch (e) { saved = {}; }
   }
-  // 旧版统一 sendHour 迁移：新三项没保存过时都沿用旧值
-  if (saved.sendHour != null) {
-    for (const k of ["dailyHour", "weeklyHour", "monthlyHour"]) {
-      if (saved[k] == null) saved[k] = saved.sendHour;
+  // 旧版整点迁移：dailyHour/weeklyHour/monthlyHour（及更早的统一 sendHour）
+  // 没保存过新 HH:MM 时沿用旧整点，如 8 -> "08:00"
+  for (const [timeKey, hourKey] of [["dailyTime", "dailyHour"], ["weeklyTime", "weeklyHour"], ["monthlyTime", "monthlyHour"]]) {
+    if (saved[timeKey] == null) {
+      const oldHour = saved[hourKey] != null ? saved[hourKey] : saved.sendHour;
+      if (oldHour != null) {
+        const mins = timeToMinutes(oldHour);
+        saved[timeKey] = String(Math.floor(mins / 60)).padStart(2, "0") + ":" + String(mins % 60).padStart(2, "0");
+      }
     }
+    delete saved[hourKey];
   }
   delete saved.sendHour;
   const config = Object.assign({}, DEFAULTS, saved);
@@ -647,29 +678,43 @@ async function runReport(kind, options) {
   return { sent: true, via, marker, text };
 }
 
-// 每小时检查一次：北京时间到了各自发送整点且本周期未发就发（错过整点当天补发，
-// 防重标记保证不重复）。这样不依赖插件 cron 的时区（实测按 UTC 跑）。
+// 每分钟检查一次：北京时间到了各自发送时刻（日报 HH:MM、周报星期几+HH:MM、
+// 月报几号+HH:MM）且本周期未发就发；错过时刻在同一周期内后续补发，
+// 防重标记保证不重复。这样不依赖插件 cron 的时区（实测按 UTC 跑）。
+let lastCollectHourBucket = null;
 async function tick(nowMs) {
   const config = await getConfig();
   const now = nowMs != null ? nowMs : Date.now();
   const parts = beijingParts(now);
   // 不管日报是否启用、是否到发送时间，先把最近几天的日数据攒进累积，
   // 赶在指标过期（约 4 天）之前；已有完整记录时不查指标、无开销。
-  if (config.dailyEnabled || config.weeklyEnabled || config.monthlyEnabled) {
+  // 每分钟 tick，但补齐累积每小时最多跑一次（已有完整记录时本来就无开销，
+  // 数据不完整时避免每分钟反复查指标）
+  const hourBucket = Math.floor(now / 3600000);
+  if ((config.dailyEnabled || config.weeklyEnabled || config.monthlyEnabled) &&
+      hourBucket !== lastCollectHourBucket) {
+    lastCollectHourBucket = hourBucket;
     try {
       await collectRecentDays(config, now);
     } catch (err) {
       console.log("[traffic-report] collectRecentDays failed: " + (err && err.message));
     }
   }
-  const hourOf = (v) => {
-    const n = Number(v);
-    return Number.isFinite(n) ? Math.min(23, Math.max(0, Math.floor(n))) : 9;
-  };
+  const nowMinutes = parts.hour * 60 + parts.minute;
   const due = [];
-  if (config.dailyEnabled && parts.hour >= hourOf(config.dailyHour)) due.push("daily");
-  if (config.weeklyEnabled && parts.dow === 1 && parts.hour >= hourOf(config.weeklyHour)) due.push("weekly"); // 周一发上周
-  if (config.monthlyEnabled && parts.date === 1 && parts.hour >= hourOf(config.monthlyHour)) due.push("monthly"); // 1 号发上月
+  if (config.dailyEnabled && nowMinutes >= timeToMinutes(config.dailyTime)) due.push("daily");
+  // 周报：到配置星期几的时刻后发上周；错过那天，本周（周一~周日）内后续补发
+  const todayWeekday = ((parts.dow + 6) % 7) + 1; // 周一=1 ... 周日=7
+  const weeklyWeekday = weekdayOf(config.weeklyDay);
+  if (config.weeklyEnabled && (todayWeekday > weeklyWeekday ||
+      (todayWeekday === weeklyWeekday && nowMinutes >= timeToMinutes(config.weeklyTime)))) due.push("weekly");
+  // 月报：到配置几号的时刻后发上月；错过那天，本月内后续补发。
+  // 配置超过当月天数（如 31 号遇到 30 天的月）按当月最后一天。
+  const lastDateOfMonth = new Date(Date.UTC(parts.year, parts.month + 1, 0)).getUTCDate();
+  const monthlyDate = Math.min(lastDateOfMonth,
+    Math.max(1, Math.floor(Number(config.monthlyDay)) || 1));
+  if (config.monthlyEnabled && (parts.date > monthlyDate ||
+      (parts.date === monthlyDate && nowMinutes >= timeToMinutes(config.monthlyTime)))) due.push("monthly");
   const results = [];
   for (const kind of due) {
     try {
@@ -684,8 +729,8 @@ async function tick(nowMs) {
 
 function load() {
   if (!server) throw new Error("server module unavailable");
-  // UTC 整点触发，内部按北京时间判断是否到点
-  server.cron("0 * * * *", () => {
+  // 每分钟触发，内部按北京时间判断是否到点（精确到分）
+  server.cron("* * * * *", () => {
     tick().catch((err) => console.log("[traffic-report] tick failed: " + (err && err.message)));
   });
   // 手动触发/预览（管理员 RPC）：params {kind:"daily"|"weekly"|"monthly", dryRun?:bool, force?:bool}
@@ -721,13 +766,14 @@ function unload() {
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DEFAULTS, parseList, filterNodes, exclusionSets, beijingDayStartMs, beijingParts, periodRange,
+    timeToMinutes, weekdayOf,
     dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, splitMessage,
     storeDay, aggregateStoredDays, collectDay, collectRecentDays, statsForRange,
     resetAccumulated, maybeResetFromConfig, resetCutoffMs, getExclusions, setExclusions,
     runReport, tick, load, unload,
     _setServer(s) { server = s; },
     _resetSent() { memorySent = {}; },
-    _resetDaily() { memoryDaily = {}; },
+    _resetDaily() { memoryDaily = {}; lastCollectHourBucket = null; },
     _getDaily() { return memoryDaily; },
     _setDaily(data) { memoryDaily = data || {}; },
     _resetState() { memoryState = {}; },

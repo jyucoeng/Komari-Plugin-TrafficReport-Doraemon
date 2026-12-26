@@ -230,11 +230,11 @@ test("system 失败回退 Telegram 直发（mock fetch）", async () => {
   }
 });
 
-test("load 注册整点 cron 与手动 RPC", () => {
+test("load 注册每分钟 cron 与手动 RPC", () => {
   const server = mockServer({});
   plugin._setServer(server);
   plugin.load();
-  assert.deepEqual(server.calls[0], ["cron", "0 * * * *"]);
+  assert.deepEqual(server.calls[0], ["cron", "* * * * *"]);
   assert.deepEqual(server.calls[1], ["rpc", "plugin:trafficReportReset"]);
   assert.deepEqual(server.calls[2], ["rpc", "plugin:trafficReportGetExclusions"]);
   assert.deepEqual(server.calls[3], ["rpc", "plugin:trafficReportSetExclusions"]);
@@ -442,9 +442,9 @@ test("勾选排除按 uuid（重名只排除勾的那台）+ 勾选分组", () =
   plugin._resetExclusions();
 });
 
-test("tick：日报/周报独立时间，旧 sendHour 迁移", async () => {
+test("tick：日报/周报独立时间，旧整点迁移", async () => {
   plugin._resetSent(); plugin._resetDaily(); plugin._resetExclusions();
-  // 日报 8 点、周报 10 点：周一 09:00 只发日报，10:00 发周报
+  // 旧 dailyHour=8/weeklyHour=10 迁移为 08:00/10:00：周一 09:00 只发日报，10:00 发周报
   let server = mockServer({ dailyHour: 8, weeklyHour: 10, monthlyHour: 9 });
   plugin._setServer(server);
   let results = await plugin.tick(MON_0900_BJ);
@@ -453,11 +453,67 @@ test("tick：日报/周报独立时间，旧 sendHour 迁移", async () => {
   results = await plugin.tick(MON_0900_BJ + 3600000);
   assert.equal(results.length, 2);
   assert.ok(results.some((r) => /weekly/.test(r.marker) && r.sent));
-  // 旧 sendHour=8 迁移到三项：08:00 即发日报+周报
+  // 更早的统一 sendHour=8 迁移到三项：08:00 即发日报+周报
   plugin._resetSent(); plugin._resetDaily();
   server = mockServer({ sendHour: 8 });
   plugin._setServer(server);
   results = await plugin.tick(Date.UTC(2026, 11, 28, 0, 0, 0)); // 周一 08:00 BJ
   assert.equal(results.length, 2);
   assert.ok(results.every((r) => r.sent));
+});
+
+test("发送时间精确到分：日报 HH:MM、周报星期几、月报几号", async () => {
+  assert.equal(plugin.timeToMinutes("09:05"), 545);
+  assert.equal(plugin.timeToMinutes("9:5"), 545);
+  assert.equal(plugin.timeToMinutes(8), 480);
+  assert.equal(plugin.timeToMinutes("乱填"), 540);
+  assert.equal(plugin.weekdayOf("周三"), 3);
+  assert.equal(plugin.weekdayOf("周日"), 7);
+  assert.equal(plugin.weekdayOf(""), 1);
+
+  // 日报 09:05：09:04 不发，09:05 发
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetExclusions();
+  plugin._setServer(mockServer({ dailyTime: "09:05", weeklyEnabled: false }));
+  assert.deepEqual(await plugin.tick(MON_0900_BJ + 4 * 60000), []);
+  let results = await plugin.tick(MON_0900_BJ + 5 * 60000);
+  assert.equal(results.length, 1);
+  assert.ok(results[0].sent);
+
+  // 周报周三 10:30：周一/周三 10:29 不发，周三 10:30 发上周
+  plugin._resetSent(); plugin._resetDaily();
+  plugin._setServer(mockServer({ dailyEnabled: false, weeklyDay: "周三", weeklyTime: "10:30" }));
+  assert.deepEqual(await plugin.tick(MON_0900_BJ), []);
+  const wed1029 = Date.UTC(2026, 11, 30, 2, 29, 0); // 周三 10:29 BJ
+  assert.deepEqual(await plugin.tick(wed1029), []);
+  results = await plugin.tick(wed1029 + 60000);
+  assert.equal(results.length, 1);
+  assert.match(results[0].marker, /weekly/);
+  assert.ok(results[0].sent);
+  // 周四补发检查：已发不重复
+  results = await plugin.tick(wed1029 + 24 * 3600000);
+  assert.ok(results.every((r) => r.skipped));
+
+  // 月报 5 号 08:15：1 月 4 号不发，5 号 08:14 不发，08:15 发上月
+  plugin._resetSent(); plugin._resetDaily();
+  plugin._setServer(mockServer({
+    dailyEnabled: false, weeklyEnabled: false,
+    monthlyEnabled: true, monthlyDay: 5, monthlyTime: "08:15",
+  }));
+  assert.deepEqual(await plugin.tick(Date.UTC(2027, 0, 4, 1, 0, 0)), []); // 1-04 09:00 BJ
+  assert.deepEqual(await plugin.tick(Date.UTC(2027, 0, 5, 0, 14, 0)), []); // 1-05 08:14 BJ
+  results = await plugin.tick(Date.UTC(2027, 0, 5, 0, 15, 0)); // 1-05 08:15 BJ
+  assert.equal(results.length, 1);
+  assert.match(results[0].marker, /monthly/);
+  assert.ok(results[0].sent);
+
+  // 月报 31 号遇到 2 月（28 天）：2-27 不发，2-28 09:00 按月末发
+  plugin._resetSent(); plugin._resetDaily();
+  plugin._setServer(mockServer({
+    dailyEnabled: false, weeklyEnabled: false,
+    monthlyEnabled: true, monthlyDay: 31, monthlyTime: "09:00",
+  }));
+  assert.deepEqual(await plugin.tick(Date.UTC(2027, 1, 27, 1, 0, 0)), []); // 2-27 09:00 BJ
+  results = await plugin.tick(Date.UTC(2027, 1, 28, 1, 0, 0)); // 2-28 09:00 BJ
+  assert.equal(results.length, 1);
+  assert.ok(results[0].sent);
 });
