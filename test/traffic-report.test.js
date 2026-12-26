@@ -177,6 +177,7 @@ test("runReport：勾选排除 game，走 system 渠道，防重复", async () =
   assert.equal(typeof sends[0][1].event, "object");
   assert.equal(sends[0][1].event.event, "DReport"); // 日报 event 适配现有 TG 模板
   assert.match(sends[0][1].event.message, /流量/);
+  assert.doesNotMatch(sends[0][1].event.message, /服务器日报/); // system 渠道面板脚本拼表头，插件不重复拼
 });
 
 test("runReport：默认什么都不排除，game 节点也计入", async () => {
@@ -229,6 +230,9 @@ test("system 失败回退 Telegram 直发（mock fetch）", async () => {
     assert.equal(r.via, "telegram-fallback");
     assert.match(fetched[0][0], /api\.telegram\.org\/botTESTTOKEN\/sendMessage/);
     assert.equal(JSON.parse(fetched[0][1].body).chat_id, "123");
+    // 回退直发也要拼表头（没有面板脚本拼）
+    const sentText = JSON.parse(fetched[0][1].body).text;
+    assert.ok(sentText.startsWith("📊 服务器日报 | Komari 通知\n\n📡 状态：日报\n⏰ 时间：2026-12-27 09:00:00\n\n💬 详细信息：\n📊 流量日报"), sentText.slice(0, 120));
   } finally {
     delete global.fetch;
   }
@@ -627,4 +631,30 @@ test("TG 报告清零时间行：没清零不显示，清零后日报/周报/月
     assert.match(r.text, /清零时间：2026-12-27 09:00（北京时间）/);
   }
   plugin._resetState(); plugin._resetDaily();
+});
+
+test("直发 TG 拼表头：周报/月报状态对应，system 不拼", async () => {
+  // 表头函数本身
+  assert.equal(
+    plugin.telegramHeader("weekly", SUN_0900_BJ),
+    "📊 服务器周报 | Komari 通知\n\n📡 状态：周报\n⏰ 时间：2026-12-27 09:00:00\n\n💬 详细信息：\n",
+  );
+  assert.match(plugin.telegramHeader("monthly", SUN_0900_BJ), /服务器月报 \| Komari 通知\n\n📡 状态：月报/);
+
+  // channel=telegram 直发周报：fetch 到的文本带表头，后接流量周报正文
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  plugin._setServer(mockServer({
+    channel: "telegram", telegramBotToken: "TESTTOKEN", telegramChatId: "123",
+  }));
+  const fetched = [];
+  global.fetch = async (url, opts) => { fetched.push([url, opts]); return { ok: true, status: 200 }; };
+  try {
+    const r = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ, force: true });
+    assert.equal(r.via, "telegram");
+    const sentText = JSON.parse(fetched[0][1].body).text;
+    assert.ok(sentText.startsWith("📊 服务器周报 | Komari 通知\n\n📡 状态：周报\n⏰ 时间：2026-12-27 09:00:00\n\n💬 详细信息：\n📊 流量周报"), sentText.slice(0, 120));
+    assert.doesNotMatch(r.text, /服务器周报/); // 报告正文本身不带表头，只在直发时拼
+  } finally {
+    delete global.fetch;
+  }
 });

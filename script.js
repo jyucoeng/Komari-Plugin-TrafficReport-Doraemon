@@ -146,6 +146,12 @@ function fmtBeijing(ms) {
   );
 }
 
+// 带秒的北京时间（直发 TG 表头的时间行用）
+function fmtBeijingSec(ms) {
+  const d = new Date(ms + BEIJING_OFFSET_MS);
+  return fmtBeijing(ms) + ":" + String(d.getUTCSeconds()).padStart(2, "0");
+}
+
 // 北京时间日期键 YYYY-MM-DD（入参为该日 00:00 的 epoch ms）
 function dateKey(dayStartMs) {
   return fmtBeijing(dayStartMs).slice(0, 10);
@@ -253,6 +259,20 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
     );
   }
   return lines.join("\n");
+}
+
+// 直发 TG（channel=telegram 或 system 失败回退）时插件自己拼表头，
+// 与面板通知脚本拼的表头同款；system 渠道不拼，面板脚本会拼，避免重复。
+function telegramHeader(kind, nowMs) {
+  const label = KIND_LABEL[kind] || "日报";
+  return [
+    "📊 服务器" + label + " | Komari 通知",
+    "",
+    "📡 状态：" + label,
+    "⏰ 时间：" + fmtBeijingSec(nowMs != null ? nowMs : Date.now()),
+    "",
+    "💬 详细信息：",
+  ].join("\n") + "\n";
 }
 
 // Telegram 单条上限 4096 字符，按行切分
@@ -675,11 +695,12 @@ async function sendViaSystem(text, kind) {
   });
 }
 
-async function sendViaTelegram(text, config) {
+async function sendViaTelegram(text, config, kind, nowMs) {
   if (!config.telegramBotToken || !config.telegramChatId) {
     throw new Error("telegramBotToken / telegramChatId 未配置");
   }
-  for (const chunk of splitMessage(text)) {
+  // 直发没有面板通知脚本拼表头，插件自己拼（日报/周报/月报对应状态）
+  for (const chunk of splitMessage(telegramHeader(kind, nowMs) + text)) {
     const res = await fetch(
       "https://api.telegram.org/bot" + config.telegramBotToken + "/sendMessage",
       {
@@ -692,9 +713,9 @@ async function sendViaTelegram(text, config) {
   }
 }
 
-async function sendReport(text, config, kind) {
+async function sendReport(text, config, kind, nowMs) {
   if (config.channel === "telegram") {
-    await sendViaTelegram(text, config);
+    await sendViaTelegram(text, config, kind, nowMs);
     return "telegram";
   }
   try {
@@ -703,7 +724,7 @@ async function sendReport(text, config, kind) {
   } catch (err) {
     if (config.fallbackToTelegram && config.telegramBotToken && config.telegramChatId) {
       console.log("[traffic-report] system channel failed, fallback to telegram: " + err.message);
-      await sendViaTelegram(text, config);
+      await sendViaTelegram(text, config, kind, nowMs);
       return "telegram-fallback";
     }
     throw err;
@@ -754,7 +775,7 @@ async function runReport(kind, options) {
 
   if (opts.dryRun) return { dryRun: true, marker, text, stats, skipped: skipped.length };
 
-  const via = await sendReport(text, config, kind);
+  const via = await sendReport(text, config, kind, nowMs);
   if (!opts.force) {
     sent[marker] = new Date(nowMs).toISOString();
     // 只保留最近 40 个标记
@@ -855,7 +876,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DEFAULTS, parseList, filterNodes, exclusionSets, beijingDayStartMs, beijingParts, periodRange,
     timeToMinutes, weekdayOf,
-    dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, splitMessage,
+    dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, telegramHeader, splitMessage,
     storeDay, aggregateStoredDays, collectDay, collectRecentDays, statsForRange,
     resetAccumulated, maybeResetFromConfig, resetCutoffMs, resetAtMs, getExclusions, setExclusions,
     runReport, tick, load, unload,
