@@ -119,7 +119,7 @@ function weekdayOf(value) {
   return Number.isFinite(n) && n >= 1 && n <= 7 ? Math.floor(n) : 1;
 }
 
-// 上一个完整周期：日报=昨天， 周报=上周一到本周一，月报=上个自然月
+// 周期：日报=昨天，周报=本周一到今天当前时刻，月报=本月1号到今天当前时刻
 function periodRange(kind, nowMs) {
   const todayStart = beijingDayStartMs(nowMs);
   if (kind === "daily") return { startMs: todayStart - DAY_MS, endMs: todayStart };
@@ -127,13 +127,12 @@ function periodRange(kind, nowMs) {
     const dow = beijingParts(nowMs).dow;
     const daysSinceMonday = (dow + 6) % 7;
     const thisMonday = todayStart - daysSinceMonday * DAY_MS;
-    return { startMs: thisMonday - 7 * DAY_MS, endMs: thisMonday };
+    return { startMs: thisMonday, endMs: nowMs };
   }
   if (kind === "monthly") {
     const p = beijingParts(nowMs);
     const thisMonth = Date.UTC(p.year, p.month, 1) - BEIJING_OFFSET_MS;
-    const lastMonth = Date.UTC(p.year, p.month - 1, 1) - BEIJING_OFFSET_MS;
-    return { startMs: lastMonth, endMs: thisMonth };
+    return { startMs: thisMonth, endMs: nowMs };
   }
   throw new Error("unknown report kind: " + kind);
 }
@@ -374,7 +373,7 @@ function maybeResetFromConfig(config, nowMs) {
   return result;
 }
 
-// 累积保留天数：月报要上个自然月全月，留 70 天足够
+// 累积保留天数：月报要本月全月，留 70 天足够
 const DAILY_KEEP_DAYS = 70;
 
 // 把某日各节点流量存入累积（同日重复计算直接覆盖，以最新口径为准）
@@ -563,10 +562,13 @@ async function collectRecentDays(config, nowMs) {
   return results;
 }
 
-// 周报/月报取数：优先累积日数据求和，缺失日期逐日查指标补并存入累积
+// 周报/月报取数：完整日优先累积日数据求和，缺失日期逐日查指标补并存入累积；
+// 今天未完，实时查截至当前时刻合并，不存入累积（避免把半天当完整日）
 async function statsForRange(range, included, config, nowMs) {
+  const todayStart = beijingDayStartMs(nowMs);
+  const completeRange = { startMs: range.startMs, endMs: Math.min(range.endMs, todayStart) };
   let { stats, missingDays, incompleteDays } = aggregateStoredDays(
-    dailyStore().read() || {}, range, included, config,
+    dailyStore().read() || {}, completeRange, included, config,
   );
   const cutoff = resetCutoffMs();
   const fetchable = missingDays.filter((d) => cutoff == null || d >= cutoff);
@@ -577,7 +579,7 @@ async function statsForRange(range, included, config, nowMs) {
       storeDay(dayStart, dayStats, nowMs);
     }
     ({ stats, missingDays, incompleteDays } = aggregateStoredDays(
-      dailyStore().read() || {}, range, included, config,
+      dailyStore().read() || {}, completeRange, included, config,
     ));
   }
   // 清零前的缺失日期不回补，在报告里按缺失标注
@@ -586,6 +588,17 @@ async function statsForRange(range, included, config, nowMs) {
     if (!incompleteDays.includes(key)) incompleteDays.push(key);
   }
   incompleteDays.sort();
+  if (range.endMs > todayStart) {
+    const partialRange = { startMs: Math.max(range.startMs, todayStart), endMs: range.endMs };
+    const series = await fetchSeries("daily", partialRange, included.map((n) => n.uuid));
+    const partial = summarize(series, included, partialRange.startMs, partialRange.endMs);
+    const byUuid = new Map(stats.map((x) => [x.uuid, x]));
+    for (const item of partial) {
+      let agg = byUuid.get(item.uuid);
+      if (!agg) { agg = { ...item, up: 0, down: 0, total: 0, samples: 0 }; byUuid.set(item.uuid, agg); stats.push(agg); }
+      agg.up += item.up; agg.down += item.down; agg.total += item.total; agg.samples += item.samples;
+    }
+  }
   return { stats, incompleteDays };
 }
 
@@ -707,12 +720,12 @@ async function tick(nowMs) {
   const nowMinutes = parts.hour * 60 + parts.minute;
   const due = [];
   if (config.dailyEnabled && nowMinutes >= timeToMinutes(config.dailyTime)) due.push("daily");
-  // 周报：到配置星期几的时刻后发上周；错过那天，本周（周一~周日）内后续补发
+  // 周报：到配置星期几的时刻后发本周（周一至当前）；错过那天，本周（周一~周日）内后续补发
   const todayWeekday = ((parts.dow + 6) % 7) + 1; // 周一=1 ... 周日=7
   const weeklyWeekday = weekdayOf(config.weeklyDay);
   if (config.weeklyEnabled && (todayWeekday > weeklyWeekday ||
       (todayWeekday === weeklyWeekday && nowMinutes >= timeToMinutes(config.weeklyTime)))) due.push("weekly");
-  // 月报：到配置几号的时刻后发上月；错过那天，本月内后续补发。
+  // 月报：到配置几号的时刻后发本月（1号至当前）；错过那天，本月内后续补发。
   // 配置超过当月天数（如 31 号遇到 30 天的月）按当月最后一天。
   const lastDateOfMonth = new Date(Date.UTC(parts.year, parts.month + 1, 0)).getUTCDate();
   const monthlyDate = Math.min(lastDateOfMonth,

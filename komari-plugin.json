@@ -31,8 +31,8 @@
       {
         "default": true,
         "help": {
-          "en": "Send last week on Monday. Default: on.",
-          "zh_CN": "每周一发送上周（周一至周日）流量。默认：开。"
+          "en": "Send this week (Monday to now). Default: on.",
+          "zh_CN": "发送本周（周一至当前时刻）流量。默认：开。"
         },
         "key": "weeklyEnabled",
         "name": {
@@ -44,8 +44,8 @@
       {
         "default": "周一",
         "help": {
-          "en": "Weekday to send last week. Default: Monday.",
-          "zh_CN": "星期几发送上周流量。错过那天本周内后续补发。默认：周一。"
+          "en": "Weekday to send this week. Default: Monday.",
+          "zh_CN": "星期几发送本周流量。错过那天本周内后续补发。默认：周一。"
         },
         "key": "weeklyDay",
         "name": {
@@ -71,8 +71,8 @@
       {
         "default": false,
         "help": {
-          "en": "Send last month on the 1st. Default: off.",
-          "zh_CN": "每月 1 号发送上个自然月流量。默认：关。"
+          "en": "Send this month (1st to now). Default: off.",
+          "zh_CN": "发送本月（1 号至当前时刻）流量。默认：关。"
         },
         "key": "monthlyEnabled",
         "name": {
@@ -85,7 +85,7 @@
         "default": 1,
         "help": {
           "en": "Day of month, 1-31. Default: 1.",
-          "zh_CN": "每月几号发送上月流量，1-31，超过当月天数按月末。错过那天本月内后续补发。默认：1。"
+          "zh_CN": "每月几号发送本月流量，1-31，超过当月天数按月末。错过那天本月内后续补发。默认：1。"
         },
         "key": "monthlyDay",
         "name": {
@@ -186,5 +186,5 @@
     "timeout": 120
   },
   "short": "traffic-report-doraemon",
-  "version": "0.3.7"
+  "version": "0.3.8"
 }

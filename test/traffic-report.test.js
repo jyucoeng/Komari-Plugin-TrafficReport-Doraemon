@@ -16,14 +16,14 @@ test("周期边界按北京时间", () => {
   assert.equal(daily.startMs, Date.UTC(2026, 11, 25, 16, 0, 0));
   assert.equal(daily.endMs, Date.UTC(2026, 11, 26, 16, 0, 0));
 
-  const weekly = plugin.periodRange("weekly", MON_0900_BJ);
-  // 上周一 12-21 00:00 ~ 本周一 12-28 00:00（北京时间）
+  const weekly = plugin.periodRange("weekly", SUN_0900_BJ);
+  // 本周一 12-21 00:00 ~ 今天当前时刻（北京时间）
   assert.equal(weekly.startMs, Date.UTC(2026, 11, 20, 16, 0, 0));
-  assert.equal(weekly.endMs, Date.UTC(2026, 11, 27, 16, 0, 0));
+  assert.equal(weekly.endMs, SUN_0900_BJ);
 
-  const monthly = plugin.periodRange("monthly", Date.UTC(2027, 0, 1, 1, 0, 0));
+  const monthly = plugin.periodRange("monthly", SUN_0900_BJ);
   assert.equal(monthly.startMs, Date.UTC(2026, 10, 30, 16, 0, 0)); // 12-01 00:00 BJ
-  assert.equal(monthly.endMs, Date.UTC(2026, 11, 31, 16, 0, 0)); // 01-01 00:00 BJ
+  assert.equal(monthly.endMs, SUN_0900_BJ);
 });
 
 test("勾选多分组与多节点排除（按分组名+uuid，大小写不敏感）", () => {
@@ -266,14 +266,14 @@ test("日报计算时存入累积 daily 数据", async () => {
   assert.equal(daily["2026-12-26"].nodes.a, undefined); // game 不查不存
 });
 
-test("周报优先用累积日数据求和，整周齐全时不查指标", async () => {
+test("周报本周完整日用累积求和，今天实时查合并", async () => {
   plugin._resetSent();
   plugin._resetDaily();
   const server = mockServer({});
   plugin._resetExclusions(); plugin.setExclusions({groups:["game"],uuids:[]}); plugin._setServer(server);
-  // 上周 12-21 ~ 12-27 每天存好：node-b 每天 ↑1 ↓2，另混入 game 节点记录
+  // 本周 12-21 ~ 12-26 完整日存好（今天 12-27 实时查，mock 无今日增量）：node-b 每天 ↑1 ↓2，另混入 game 记录
   const daily = {};
-  for (let d = 21; d <= 27; d += 1) {
+  for (let d = 21; d <= 26; d += 1) {
     daily["2026-12-" + d] = {
       startMs: bjDay(2026, 12, d),
       nodes: {
@@ -284,13 +284,14 @@ test("周报优先用累积日数据求和，整周齐全时不查指标", async
     };
   }
   plugin._setDaily(daily);
-  const r = await plugin.runReport("weekly", { nowMs: MON_0900_BJ });
+  const r = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ });
   assert.equal(r.sent, true);
-  assert.match(r.text, /node-b：↑ 7\.00 GB ↓ 14\.00 GB = 21\.00 GB/);
-  assert.match(r.text, /node-c：↑ 3\.50 GB ↓ 3\.50 GB = 7\.00 GB/);
+  assert.match(r.text, /node-b：↑ 6\.00 GB ↓ 12\.00 GB = 18\.00 GB/);
+  assert.match(r.text, /node-c：↑ 3\.00 GB ↓ 3\.00 GB = 6\.00 GB/);
   assert.doesNotMatch(r.text, /guog/); // 累积里的 game 按当前配置排除
   assert.doesNotMatch(r.text, /缺失/);
-  assert.equal(server.calls.filter((c) => c[0] === "public:queryMetrics").length, 0);
+  assert.equal(server.calls.filter((c) => c[0] === "public:queryMetrics").length, 1); // 只查今天未完日
+  assert.equal(plugin._getDaily()["2026-12-27"], undefined); // 今天半天不存入累积
 });
 
 test("周报缺失日期逐日查指标补并存入累积，补不到的日期标注", async () => {
@@ -305,13 +306,14 @@ test("周报缺失日期逐日查指标补并存入累积，补不到的日期�
       nodes: { b: savedNode("b", "node-b", "aws", 1, 2), c: savedNode("c", "node-c", "aws", 1, 2) },
     },
   });
-  const r = await plugin.runReport("weekly", { nowMs: MON_0900_BJ, dryRun: true });
-  // 缺 6 天逐日补查：每缺一天至少一次 queryMetrics
+  const r = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ, dryRun: true });
+  // 缺 5 个完整日逐日补查 + 今天实时查 1 次
   const queries = server.calls.filter((c) => c[0] === "public:queryMetrics");
   assert.equal(queries.length, 6);
-  // 补查结果存入累积（哪怕无数据也留记录，标注不完整）
+  // 补查结果存入累积（哪怕无数据也留记录，标注不完整）；今天不存
   const daily = plugin._getDaily();
-  for (const d of [21, 22, 23, 24, 25, 27]) assert.ok(daily["2026-12-" + d], "missing 12-" + d);
+  for (const d of [21, 22, 23, 24, 25]) assert.ok(daily["2026-12-" + d], "missing 12-" + d);
+  assert.equal(daily["2026-12-27"], undefined);
   // 有数据的 12-26 计入，缺失日期在报告里明示
   assert.match(r.text, /node-b：↑ 1\.00 GB ↓ 2\.00 GB/);
   assert.match(r.text, /缺失\/不完整/);
@@ -411,9 +413,9 @@ test("周报清零前缺失日期不回补、按缺失标注", async () => {
   plugin._resetState();
   const server = mockServer({});
   plugin._setServer(server);
-  plugin.resetAccumulated(SUN_0900_BJ); // 12-27 清零，上周 12-21~27 多数在截止日前
-  const r = await plugin.runReport("weekly", { nowMs: MON_0900_BJ, dryRun: true });
-  // 只补查截止日当天 12-27，不查清零前 6 天
+  plugin.resetAccumulated(SUN_0900_BJ); // 12-27 清零，本周 12-21~26 在截止日前
+  const r = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ, dryRun: true });
+  // 只实时查今天 12-27，不补查清零前完整日
   assert.equal(server.calls.filter((c) => c[0] === "public:queryMetrics").length, 1);
   assert.match(r.text, /缺失\/不完整/);
   assert.match(r.text, /2026-12-21/);
@@ -483,7 +485,7 @@ test("发送时间精确到分：日报 HH:MM、周报星期几、月报几号",
   assert.equal(results.length, 1);
   assert.ok(results[0].sent);
 
-  // 周报周三 10:30：周一/周三 10:29 不发，周三 10:30 发上周
+  // 周报周三 10:30：周一/周三 10:29 不发，周三 10:30 发本周
   plugin._resetSent(); plugin._resetDaily();
   plugin._setServer(mockServer({ dailyEnabled: false, weeklyDay: "周三", weeklyTime: "10:30" }));
   assert.deepEqual(await plugin.tick(MON_0900_BJ), []);

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>流量定期报告（Doraemon版）v0.3.7</title>
+<title>流量定期报告（Doraemon版）v0.3.8</title>
 <style>
   body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:24px;color:#1f2937;background:transparent}
   @media (prefers-color-scheme:dark){body{color:#e5e7eb}}
@@ -55,7 +55,7 @@
 </style>
 </head>
 <body>
-<h1>流量定期报告（Doraemon版）v0.3.7</h1>
+<h1>流量定期报告（Doraemon版）v0.3.8</h1>
 <h2 style="font-size:16px;margin:24px 0 8px">排除勾选</h2>
 <p>勾选的分组/节点不计入日报/周报/月报。按节点勾选按内部 ID 保存，重名、改名都不影响。</p>
 <button id="rulesBtn" type="button" aria-expanded="false" aria-controls="rulesPanel">规则说明</button>
@@ -80,7 +80,7 @@
 <button id="saveExclBtn" type="button" style="margin-top:12px">保存排除勾选</button>
 <div id="exclStatus" role="status"></div>
 <h2 style="font-size:16px;margin:28px 0 8px">手动测试发送</h2>
-<p>立即真发一份到 TG（日报发昨天、周报发上周、月报发上月），按已保存的排除勾选计算。</p>
+<p>立即真发一份到 TG（日报发昨天、周报发本周、月报发本月），按已保存的排除勾选计算。</p>
 <div class="send-row">
 <button type="button" class="sendBtn" data-kind="daily" data-label="日报">发送日报</button>
 <button type="button" class="sendBtn" data-kind="weekly" data-label="周报">发送周报</button>
