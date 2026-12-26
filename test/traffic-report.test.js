@@ -517,3 +517,15 @@ test("发送时间精确到分：日报 HH:MM、周报星期几、月报几号",
   assert.equal(results.length, 1);
   assert.ok(results[0].sent);
 });
+
+test("手动发送 force 不写 sent 标记，定时照常发", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetExclusions();
+  const server = mockServer({});
+  plugin._setServer(server);
+  const m = await plugin.runReport("daily", { nowMs: SUN_0900_BJ, force: true });
+  assert.equal(m.sent, true);
+  const r = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+  assert.equal(r.sent, true);
+  const r2 = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+  assert.equal(r2.skipped, true);
+});

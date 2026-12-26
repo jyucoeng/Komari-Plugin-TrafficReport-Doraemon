@@ -636,7 +636,7 @@ async function sendReport(text, config) {
   }
 }
 
-// 生成并发送一期报告；force=true 跳过防重标记（手动触发）
+// 生成并发送一期报告；force=true 手动触发：跳过防重且不写 sent 标记，定时照常发
 async function runReport(kind, options) {
   const opts = options || {};
   const config = opts.config || (await getConfig());
@@ -669,11 +669,13 @@ async function runReport(kind, options) {
   if (opts.dryRun) return { dryRun: true, marker, text, stats, skipped: skipped.length };
 
   const via = await sendReport(text, config);
-  sent[marker] = new Date(nowMs).toISOString();
-  // 只保留最近 40 个标记
-  const keys = Object.keys(sent).sort();
-  while (keys.length > 40) delete sent[keys.shift()];
-  store.write(sent);
+  if (!opts.force) {
+    sent[marker] = new Date(nowMs).toISOString();
+    // 只保留最近 40 个标记
+    const keys = Object.keys(sent).sort();
+    while (keys.length > 40) delete sent[keys.shift()];
+    store.write(sent);
+  }
   console.log("[traffic-report] " + marker + " sent via " + via + ", nodes=" + included.length + " skipped=" + skipped.length);
   return { sent: true, via, marker, text };
 }
