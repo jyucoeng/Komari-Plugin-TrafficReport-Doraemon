@@ -70,8 +70,8 @@
       {
         "default": "",
         "help": {
-          "en": "Multiple node names or UUIDs, comma/newline separated. Default: empty (exclude nothing).",
-          "zh_CN": "这些节点不计入报告。可填多个节点名或 uuid，逗号或换行分隔，大小写不敏感。默认：空（不排除任何节点）。"
+          "en": "Multiple node names, comma/newline separated. Default: empty (exclude nothing).",
+          "zh_CN": "这些节点不计入报告。可填多个节点名，逗号或换行分隔，大小写不敏感。默认：空（不排除任何节点）。"
         },
         "key": "excludeNodes",
         "name": {
@@ -148,7 +148,7 @@
     "timeout": 120
   },
   "short": "traffic-report-doraemon",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "pages": [
     {
       "file": "pages/admin.html",

@@ -26,7 +26,7 @@ test("周期边界按北京时间", () => {
   assert.equal(monthly.endMs, Date.UTC(2026, 11, 31, 16, 0, 0)); // 01-01 00:00 BJ
 });
 
-test("多分组与多节点排除（逗号/换行，大小写不敏感，名或 uuid）", () => {
+test("多分组与多节点排除（逗号/换行，大小写不敏感，节点名）", () => {
   const nodes = [
     { uuid: "a", name: "node-a", group: "game" },
     { uuid: "b", name: "node-b", group: "Game" },
