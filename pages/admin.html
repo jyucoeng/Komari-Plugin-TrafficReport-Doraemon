@@ -29,14 +29,14 @@
 <button id="saveExclBtn" type="button" style="margin-top:12px">保存排除勾选</button>
 <div id="exclStatus" role="status" style="margin-top:10px;font-size:14px"></div>
 <h2 style="font-size:16px;margin:28px 0 8px">流量清零</h2>
-<p>清掉周报/月报的累积流量数据，从今天起重新累积。日报照常发送，防重复发送标记保留；清零前的日期在周报/月报里会标注缺失。</p>
+<p>只清本插件里周报/月报的累积数据（TG 通知统计），从今天起重新累积；节点本身的流量和面板显示的总流量不变。日报照常发送，防重复发送标记保留；清零前的日期在周报/月报里会标注缺失。</p>
 <button id="resetBtn" class="danger" type="button">流量清零</button>
 <div id="status" role="status"></div>
 
 <div class="overlay" id="overlay">
   <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dlgTitle">
     <h2 id="dlgTitle">确认清零累积流量？</h2>
-    <p>清掉后周报/月报将从今天重新累积，清零前的日期会按缺失标注。此操作不可恢复。</p>
+    <p>只清插件里周报/月报的累积数据，节点流量和面板总流量不变。清掉后周报/月报将从今天重新累积，清零前的日期会按缺失标注。此操作不可恢复。</p>
     <div class="row">
       <button id="cancelBtn" type="button">取消</button>
       <button id="confirmBtn" class="danger" type="button">确定清零</button>
