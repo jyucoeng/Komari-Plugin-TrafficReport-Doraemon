@@ -26,7 +26,7 @@ test("周期边界按北京时间", () => {
   assert.equal(monthly.endMs, Date.UTC(2026, 11, 31, 16, 0, 0)); // 01-01 00:00 BJ
 });
 
-test("排除分组与节点（大小写不敏感，名或 uuid）", () => {
+test("多分组与多节点排除（逗号/换行，大小写不敏感，名或 uuid）", () => {
   const nodes = [
     { uuid: "a", name: "node-a", group: "game" },
     { uuid: "b", name: "node-b", group: "Game" },
@@ -40,6 +40,13 @@ test("排除分组与节点（大小写不敏感，名或 uuid）", () => {
   });
   assert.deepEqual(included.map((n) => n.uuid), ["c", "e"]);
   assert.deepEqual(skipped.map((n) => n.uuid), ["a", "b", "d"]);
+
+  const multi = plugin.filterNodes(nodes, {
+    excludeGroups: "game,aws",
+    excludeNodes: "node-e\nNODE-A",
+  });
+  assert.deepEqual(multi.included, []);
+  assert.equal(multi.skipped.length, 5);
 
   const none = plugin.filterNodes(nodes, { excludeGroups: "", excludeNodes: "" });
   assert.equal(none.included.length, 5);
@@ -117,10 +124,10 @@ function mockServer(config) {
   };
 }
 
-test("runReport：默认排除 game，走 system 渠道，防重复", async () => {
+test("runReport：配置排除 game，走 system 渠道，防重复", async () => {
   plugin._resetSent();
   plugin._resetDaily();
-  const server = mockServer({});
+  const server = mockServer({ excludeGroups: "game" });
   plugin._setServer(server);
 
   const r1 = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
@@ -139,6 +146,18 @@ test("runReport：默认排除 game，走 system 渠道，防重复", async () =
   assert.equal(r2.skipped, true);
   const sends = server.calls.filter((c) => c[0] === "admin:sendNotification");
   assert.equal(sends.length, 1);
+});
+
+test("runReport：默认什么都不排除，game 节点也计入", async () => {
+  plugin._resetSent();
+  plugin._resetDaily();
+  const server = mockServer({});
+  plugin._setServer(server);
+  const r = await plugin.runReport("daily", { nowMs: SUN_0900_BJ, dryRun: true });
+  assert.match(r.text, /guog/);
+  assert.doesNotMatch(r.text, /排除/);
+  const query = server.calls.find((c) => c[0] === "public:queryMetrics");
+  assert.deepEqual(query[1].entity_ids, ["a", "b", "c"]);
 });
 
 test("tick：北京时间到点才发，周一带周报", async () => {
@@ -202,7 +221,7 @@ const savedNode = (uuid, name, group, upGB, downGB) => ({
 test("日报计算时存入累积 daily 数据", async () => {
   plugin._resetSent();
   plugin._resetDaily();
-  plugin._setServer(mockServer({}));
+  plugin._setServer(mockServer({ excludeGroups: "game" }));
   await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
   const daily = plugin._getDaily();
   // 昨天 = 北京时间 2026-12-26
@@ -216,7 +235,7 @@ test("日报计算时存入累积 daily 数据", async () => {
 test("周报优先用累积日数据求和，整周齐全时不查指标", async () => {
   plugin._resetSent();
   plugin._resetDaily();
-  const server = mockServer({});
+  const server = mockServer({ excludeGroups: "game" });
   plugin._setServer(server);
   // 上周 12-21 ~ 12-27 每天存好：node-b 每天 ↑1 ↓2，另混入 game 节点记录
   const daily = {};

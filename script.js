@@ -24,8 +24,8 @@ const DEFAULTS = {
   weeklyEnabled: true,
   monthlyEnabled: false,
   sendHour: 9, // 北京时间几点发送（整点检查，错过整点当天补发）
-  excludeGroups: "game", // 逗号/换行分隔，大小写不敏感
-  excludeNodes: "", // 节点名或 uuid，逗号/换行分隔
+  excludeGroups: "", // 多个分组逗号/换行分隔，大小写不敏感；默认空=不排除任何分组
+  excludeNodes: "", // 多个节点名或 uuid 逗号/换行分隔；默认空=不排除任何节点
   channel: "system", // system=复用面板通知渠道；telegram=直发 Bot API
   telegramBotToken: "",
   telegramChatId: "",

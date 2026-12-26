@@ -55,10 +55,10 @@
         "type": "number"
       },
       {
-        "default": "game",
+        "default": "",
         "help": {
-          "en": "Comma/newline separated, case-insensitive. Default: game.",
-          "zh_CN": "这些分组的节点不计入报告。逗号或换行分隔，大小写不敏感；清空则全部分组都计入。默认：game。"
+          "en": "Multiple groups, comma/newline separated, case-insensitive. Default: empty (exclude nothing).",
+          "zh_CN": "这些分组的节点不计入报告。可填多个分组，逗号或换行分隔（如 game,aws），大小写不敏感。默认：空（不排除任何分组）。"
         },
         "key": "excludeGroups",
         "name": {
@@ -70,8 +70,8 @@
       {
         "default": "",
         "help": {
-          "en": "Node names or UUIDs, comma/newline separated. Default: empty.",
-          "zh_CN": "单个节点不计入报告，填节点名或 uuid，逗号或换行分隔。默认：空。"
+          "en": "Multiple node names or UUIDs, comma/newline separated. Default: empty (exclude nothing).",
+          "zh_CN": "这些节点不计入报告。可填多个节点名或 uuid，逗号或换行分隔，大小写不敏感。默认：空（不排除任何节点）。"
         },
         "key": "excludeNodes",
         "name": {
@@ -136,7 +136,7 @@
     ],
     "type": "managed"
   },
-  "description": "定时发送流量日报/周报/月报。累计计数器口径防跳变虚增，可按分组或节点排除。",
+  "description": "定时发送流量日报/周报/月报。累计计数器口径防跳变虚增，可按多分组或多节点排除，默认不排除。",
   "entry": "script.js",
   "name": {
     "en": "Traffic Report (personal)",
@@ -148,7 +148,7 @@
     "timeout": 120
   },
   "short": "traffic-report-doraemon",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "pages": [
     {
       "file": "pages/admin.html",

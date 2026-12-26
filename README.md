@@ -8,7 +8,7 @@ Komari 插件：定时发送流量日报 / 周报 / 月报，替代官方「流�
   在两套值之间跳变时，每次跳变都把整段累计重复计入，日报虚增到几十 TB。
 - 本插件与主题 v1.0.51 同口径：查累计计数器 `net.total.up/down`
   （`last` 聚合），只计「超过已见最大值」的增量，跳变/重启不重复计。
-- 可按**分组**或**单个节点**排除，默认排除 `game` 分组。
+- 可按**多个分组**或**多个节点**排除（逗号/换行分隔），默认什么都不排除。
 
 ## 配置项（面板插件设置里改）
 
@@ -18,8 +18,8 @@ Komari 插件：定时发送流量日报 / 周报 / 月报，替代官方「流�
 | 启用周报 | 开 | 每周一发上周（周一~周日） |
 | 启用月报 | 关 | 每月 1 号发上个自然月 |
 | 发送时间 | 9 | 北京时间整点；错过整点当天补发，同周期不重复 |
-| 排除分组 | `game` | 逗号/换行分隔，大小写不敏感；清空=全计入 |
-| 排除节点 | 空 | 节点名或 uuid，逗号/换行分隔 |
+| 排除分组 | 空 | 可填多个分组，逗号/换行分隔（如 `game,aws`），大小写不敏感；默认不排除任何分组 |
+| 排除节点 | 空 | 可填多个节点名或 uuid，逗号/换行分隔，大小写不敏感；默认不排除任何节点 |
 | 发送渠道 | `system` | `system`=复用面板现有通知渠道；`telegram`=Bot 直发 |
 | Telegram Bot Token / Chat ID | 空 | 直发或 system 失败回退时用 |
 | system 失败回退直发 | 开 | 需填好 Token + Chat ID |
@@ -39,7 +39,7 @@ Komari 插件：定时发送流量日报 / 周报 / 月报，替代官方「流�
 
 ## 安装
 
-1. 面板 → 插件 → 上传 `komari-plugin-traffic-report-v0.1.4.zip`。
+1. 面板 → 插件 → 上传 `komari-plugin-traffic-report-v0.1.5.zip`。
 2. 启用时批准权限（`allowSystemRPC` 管理员级 RPC + Node 兼容模块）。
 3. 打开插件配置，确认排除分组/节点与发送时间，保存（保存会自动重载）。
 4. **停用旧的官方「流量定期报告」插件**，避免双发。
@@ -61,5 +61,5 @@ Komari 插件：定时发送流量日报 / 周报 / 月报，替代官方「流�
 
 ```sh
 node --test test/traffic-report.test.js
-zip -r komari-plugin-traffic-report-v0.1.4.zip komari-plugin.json script.js README.md pages/admin.html
+zip -r komari-plugin-traffic-report-v0.1.5.zip komari-plugin.json script.js README.md pages/admin.html
 ```
