@@ -591,13 +591,15 @@ async function statsForRange(range, included, config, nowMs) {
 
 async function sendViaSystem(text) {
   // 复用面板现有通知渠道（当前为 JavaScript TG 脚本）。
-  // EventMessage 形状见通知模板文档；message 会套系统模板，格式以实测为准。
+  // admin:sendNotification 参数是 { event: EventMessage }，event 字段要放对象不是字符串。
   await server.call("admin:sendNotification", {
-    event: "Traffic",
-    emoji: "📊",
-    time: new Date().toISOString(),
-    message: text,
-    clients: [],
+    event: {
+      event: "Traffic",
+      emoji: "📊",
+      time: new Date().toISOString(),
+      message: text,
+      clients: [],
+    },
   });
 }
 

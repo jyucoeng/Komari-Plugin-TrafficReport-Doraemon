@@ -173,6 +173,10 @@ test("runReport：勾选排除 game，走 system 渠道，防重复", async () =
   assert.equal(r2.skipped, true);
   const sends = server.calls.filter((c) => c[0] === "admin:sendNotification");
   assert.equal(sends.length, 1);
+  // 参数必须是 { event: EventMessage }，event 是对象不是字符串
+  assert.equal(typeof sends[0][1].event, "object");
+  assert.equal(sends[0][1].event.event, "Traffic");
+  assert.match(sends[0][1].event.message, /流量/);
 });
 
 test("runReport：默认什么都不排除，game 节点也计入", async () => {
