@@ -13,6 +13,10 @@
   button.danger{background:#dc2626;border-color:#dc2626;color:#fff}
   button:disabled{opacity:.5;cursor:default}
   #status{margin-top:14px;font-size:14px;white-space:pre-wrap}
+  #exclStatus{margin-top:10px;font-size:14px}
+  #exclStatus.success{color:#15803d;font-weight:600}
+  #exclStatus.error{color:#dc2626;font-weight:600}
+  @media (prefers-color-scheme:dark){#exclStatus.success{color:#4ade80}#exclStatus.error{color:#f87171}}
   .overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:10}
   .overlay.open{display:flex}
   .dialog{background:#fff;color:#111827;border-radius:12px;padding:22px;width:min(420px,90vw);box-shadow:0 12px 40px rgba(0,0,0,.3)}
@@ -53,7 +57,7 @@
 </fieldset>
 <div id="exclPreview" class="preview" aria-live="polite">当前勾选预览：加载中…</div>
 <button id="saveExclBtn" type="button" style="margin-top:12px">保存排除勾选</button>
-<div id="exclStatus" role="status" style="margin-top:10px;font-size:14px"></div>
+<div id="exclStatus" role="status"></div>
 <h2 style="font-size:16px;margin:28px 0 8px">流量清零</h2>
 <p>只清本插件里周报/月报的累积数据（TG 通知统计），从今天起重新累积；节点本身的流量和面板显示的总流量不变。日报照常发送，防重复发送标记保留；清零前的日期在周报/月报里会标注缺失。</p>
 <button id="resetBtn" class="danger" type="button">流量清零</button>
@@ -272,20 +276,24 @@
       exclNodeList.textContent = msg;
       exclPreview.textContent = "当前勾选预览：加载失败，无法预览。";
     });
+  function setExclStatus(text, kind) {
+    exclStatus.textContent = text;
+    exclStatus.className = kind || "";
+  }
   document.getElementById("saveExclBtn").addEventListener("click", function () {
     var sel = currentChecked();
-    exclStatus.textContent = "保存中…";
+    setExclStatus("保存中…");
     rpc("plugin:trafficReportSetExclusions", { uuids: sel.uuids, groups: sel.groups })
       .then(function (r) {
         if (r && r.saved) {
           savedSnapshot = snapshotOf({ uuids: r.uuids, groups: r.groups });
           renderPreview();
-          exclStatus.textContent = "已保存：勾选 " + r.groups.length + " 个分组、" + r.uuids.length + " 个节点，下次发送生效（实际排除见上方预览）。";
+          setExclStatus("已保存：勾选 " + r.groups.length + " 个分组、" + r.uuids.length + " 个节点，下次发送生效（实际排除见上方预览）。", "success");
         } else {
-          exclStatus.textContent = "保存失败：" + JSON.stringify(r);
+          setExclStatus("保存失败：" + JSON.stringify(r), "error");
         }
       })
-      .catch(function (err) { exclStatus.textContent = "保存失败：" + (err && err.message ? err.message : err); });
+      .catch(function (err) { setExclStatus("保存失败：" + (err && err.message ? err.message : err), "error"); });
   });
 })();
 </script>
