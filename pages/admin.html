@@ -23,13 +23,26 @@
   fieldset.block legend{font-size:14px;font-weight:600;padding:0 6px}
   .preview{border:1px dashed #9ca3af;border-radius:12px;padding:12px 16px;margin-top:16px;font-size:14px;line-height:1.7}
   .preview .preview-title{font-weight:600}
-  @media (prefers-color-scheme:dark){fieldset.block{border-color:#4b5563}.preview{border-color:#6b7280}}
+  .rules{border:1px solid #d1d5db;border-radius:12px;padding:12px 16px;margin-top:12px;font-size:14px;line-height:1.7;max-width:720px}
+  .rules[hidden]{display:none}
+  .rules ul{margin:6px 0;padding-left:20px}
+  @media (prefers-color-scheme:dark){fieldset.block,.rules{border-color:#4b5563}.preview{border-color:#6b7280}}
 </style>
 </head>
 <body>
 <h1>流量报告</h1>
 <h2 style="font-size:16px;margin:24px 0 8px">排除勾选</h2>
-<p>勾选的分组/节点不计入日报/周报/月报。按分组排除和按节点排除是两块，互不影响：勾了分组，该组新加节点也自动排除；按节点勾选按内部 ID 保存，重名、改名都不影响。</p>
+<p>勾选的分组/节点不计入日报/周报/月报。按节点勾选按内部 ID 保存，重名、改名都不影响。</p>
+<button id="rulesBtn" type="button" aria-expanded="false" aria-controls="rulesPanel">规则说明</button>
+<div id="rulesPanel" class="rules" hidden>
+  <div><strong>排除规则</strong></div>
+  <ul>
+    <li>只勾分组：整组排除，该组新加节点也自动排除。</li>
+    <li>勾了该组具体节点：分组整组排除失效，改由具体节点控制，只排除勾的；同组没勾的保留，新加的不自动排除。</li>
+    <li>只勾具体节点（不勾分组）：只排除勾的节点。</li>
+  </ul>
+  <div>例：game 组 4 台，勾 game 分组+具体 3 台=排除 3 台、保留 1 台；之后新加 game 节点不自动排除。只勾 game 分组不勾具体节点，则 4 台全排除，新加的也排除。</div>
+</div>
 <fieldset class="block">
 <legend>按分组排除</legend>
 <div id="exclGroupList">加载中…</div>
@@ -62,6 +75,15 @@
   var overlay = document.getElementById("overlay");
   var status = document.getElementById("status");
   var confirmBtn = document.getElementById("confirmBtn");
+
+  var rulesBtn = document.getElementById("rulesBtn");
+  var rulesPanel = document.getElementById("rulesPanel");
+  rulesBtn.addEventListener("click", function () {
+    var open = rulesPanel.hidden;
+    rulesPanel.hidden = !open;
+    rulesBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    rulesBtn.textContent = open ? "收起规则说明" : "规则说明";
+  });
 
   document.getElementById("resetBtn").addEventListener("click", function () {
     status.textContent = "";
@@ -109,7 +131,7 @@
       .then(function () { confirmBtn.disabled = false; });
   });
 
-  // ---- 排除勾选（分组块 / 节点块，两块独立） ----
+  // ---- 排除勾选（分组块 / 节点块；具体节点使所属分组整组排除失效） ----
   var exclGroupList = document.getElementById("exclGroupList");
   var exclNodeList = document.getElementById("exclNodeList");
   var exclStatus = document.getElementById("exclStatus");
@@ -138,7 +160,8 @@
     return sel.groups.map(function (g) { return g.toLowerCase(); }).sort().join("\n") + "\n--\n" +
       sel.uuids.map(function (u) { return u.toLowerCase(); }).sort().join("\n");
   }
-  // 勾选一变化就重算预览：勾了哪些分组/节点、实际共排除哪几台（分组覆盖的节点去重）
+  // 勾选一变化就重算预览：勾了哪些分组/节点、实际共排除哪几台。
+  // 规则与发送一致：勾了具体节点，其所属分组整组排除失效，只排除具体节点。
   function renderPreview() {
     if (!allNodes) return;
     var sel = currentChecked();
@@ -151,17 +174,31 @@
       byGroupCount[g] = (byGroupCount[g] || 0) + 1;
       nodeByUuid[String(n.uuid).toLowerCase()] = n;
     });
+    var voidedGroups = [], effectiveGroups = [];
+    sel.groups.forEach(function (g) {
+      var voided = sel.uuids.some(function (u) {
+        var n = nodeByUuid[u.toLowerCase()];
+        return n && String(n.group || "（无分组）").toLowerCase() === g.toLowerCase();
+      });
+      (voided ? voidedGroups : effectiveGroups).push(g);
+    });
+    var effectiveGroupSet = {};
+    effectiveGroups.forEach(function (g) { effectiveGroupSet[g.toLowerCase()] = true; });
     var effective = allNodes.filter(function (n) {
-      return groupSet[String(n.group || "（无分组）").toLowerCase()] || uuidSet[String(n.uuid).toLowerCase()];
+      return effectiveGroupSet[String(n.group || "（无分组）").toLowerCase()] || uuidSet[String(n.uuid).toLowerCase()];
     }).sort(function (a, b) {
       return String(a.group || "").localeCompare(String(b.group || "")) ||
         String(a.name).localeCompare(String(b.name));
     });
     var unsaved = savedSnapshot !== null && snapshotOf(sel) !== savedSnapshot;
     var html = '<div class="preview-title">当前勾选预览' + (unsaved ? "（未保存，保存后生效）" : "（与已保存一致）") + "</div>";
-    html += "<div>将排除分组（" + sel.groups.length + " 个）：" + (sel.groups.length
-      ? sel.groups.map(function (g) { return esc(g) + "（" + (byGroupCount[g] || 0) + " 台）"; }).join("、")
+    html += "<div>将整组排除分组（" + effectiveGroups.length + " 个）：" + (effectiveGroups.length
+      ? effectiveGroups.map(function (g) { return esc(g) + "（" + (byGroupCount[g] || 0) + " 台）"; }).join("、")
       : "无") + "</div>";
+    if (voidedGroups.length) {
+      html += "<div>分组已失效（勾了具体节点，改由具体节点控制，同组没勾的保留）：" +
+        voidedGroups.map(function (g) { return esc(g); }).join("、") + "</div>";
+    }
     html += "<div>单独勾选节点（" + sel.uuids.length + " 个）：" + (sel.uuids.length
       ? sel.uuids.map(function (u) {
           var n = nodeByUuid[u.toLowerCase()];
@@ -200,7 +237,7 @@
       });
       groupHtml += "</div>";
       exclGroupList.innerHTML = nodes.length ? groupHtml : "没有分组。";
-      // 第二块：列全部节点，带分组标签；只按已保存的 uuid 勾选，与分组块互不联动
+      // 第二块：列全部节点，带分组标签；只按已保存的 uuid 勾选（勾选不联动改分组块，失效规则在预览/发送时算）
       var sorted = nodes.slice().sort(function (a, b) {
         return String(a.group || "").localeCompare(String(b.group || "")) ||
           String(a.name).localeCompare(String(b.name));
@@ -231,7 +268,7 @@
         if (r && r.saved) {
           savedSnapshot = snapshotOf({ uuids: r.uuids, groups: r.groups });
           renderPreview();
-          exclStatus.textContent = "已保存：排除 " + r.groups.length + " 个分组、" + r.uuids.length + " 个节点，下次发送生效。";
+          exclStatus.textContent = "已保存：勾选 " + r.groups.length + " 个分组、" + r.uuids.length + " 个节点，下次发送生效（实际排除见上方预览）。";
         } else {
           exclStatus.textContent = "保存失败：" + JSON.stringify(r);
         }

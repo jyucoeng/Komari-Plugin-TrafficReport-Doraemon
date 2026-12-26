@@ -44,11 +44,28 @@ function parseList(value) {
     .filter(Boolean);
 }
 
+// 排除规则：勾分组=整组排除（新加节点也排除）；但勾了具体节点后，
+// 该节点所属分组的整组排除失效，改由具体节点控制——同组没勾的节点
+// 保留、新加节点不自动排除。其他没勾具体节点的分组照常整组排除。
+// nodes 是判定具体节点所属分组的依据（当前节点列表）。
+function exclusionSets(nodes, config) {
+  const groups = new Set(parseList(config.excludeGroupsChecked).map((g) => g.trim().toLowerCase()));
+  const excludedUuids = new Set(parseList(config.excludeUuids).map((u) => u.trim().toLowerCase()));
+  const voidedGroups = new Set();
+  for (const node of nodes || []) {
+    const uuid = String(node.uuid == null ? "" : node.uuid).trim().toLowerCase();
+    if (!excludedUuids.has(uuid)) continue;
+    const group = String(node.group == null ? "" : node.group).trim().toLowerCase();
+    if (groups.has(group)) voidedGroups.add(group);
+  }
+  for (const g of voidedGroups) groups.delete(g);
+  return { groups, excludedUuids, voidedGroups };
+}
+
 function filterNodes(nodes, config) {
   // 只认页面勾选排除（存 exclusions.json，getConfig 合并进来）
-  const groups = new Set(parseList(config.excludeGroupsChecked).map((g) => g.toLowerCase()));
   // 节点按 uuid 排除：重名也稳，改名不失效
-  const excludedUuids = new Set(parseList(config.excludeUuids).map((u) => u.toLowerCase()));
+  const { groups, excludedUuids } = exclusionSets(nodes, config);
   const included = [];
   const skipped = [];
   for (const node of nodes || []) {
@@ -375,6 +392,15 @@ function aggregateStoredDays(all, range, included, config) {
   }
   const missingDays = [];
   const incompleteDays = [];
+  // 判定「具体节点使所属分组失效」需要全部节点作依据，不能逐个 saved
+  // 单独过滤（单看没勾的同组节点会误判分组仍生效）。用当前节点 +
+  // 周期内全部累积记录作依据算一次生效分组。
+  const universe = [...included];
+  for (const dayStart of eachDayStart(range.startMs, range.endMs)) {
+    const record = all && all[dateKey(dayStart)];
+    if (record && record.nodes) universe.push(...Object.values(record.nodes));
+  }
+  const { groups: effectiveGroups, excludedUuids } = exclusionSets(universe, config);
   for (const dayStart of eachDayStart(range.startMs, range.endMs)) {
     const key = dateKey(dayStart);
     const record = all && all[key];
@@ -384,8 +410,10 @@ function aggregateStoredDays(all, range, included, config) {
     }
     let dayComplete = false;
     for (const saved of Object.values(record.nodes)) {
-      // 按当前排除配置过滤（分组/节点名）
-      if (filterNodes([saved], config).included.length === 0) continue;
+      // 按当前排除规则过滤（生效分组 / 具体勾选节点）
+      const savedGroup = String(saved.group == null ? "" : saved.group).trim().toLowerCase();
+      const savedUuid = String(saved.uuid == null ? "" : saved.uuid).trim().toLowerCase();
+      if (effectiveGroups.has(savedGroup) || excludedUuids.has(savedUuid)) continue;
       let agg = byUuid.get(saved.uuid);
       if (!agg) {
         // 已删除/改名的节点：流量真实发生过，保留计入
@@ -692,7 +720,7 @@ function unload() {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    DEFAULTS, parseList, filterNodes, beijingDayStartMs, beijingParts, periodRange,
+    DEFAULTS, parseList, filterNodes, exclusionSets, beijingDayStartMs, beijingParts, periodRange,
     dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, splitMessage,
     storeDay, aggregateStoredDays, collectDay, collectRecentDays, statsForRange,
     resetAccumulated, maybeResetFromConfig, resetCutoffMs, getExclusions, setExclusions,

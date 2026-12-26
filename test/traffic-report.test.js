@@ -41,15 +41,42 @@ test("勾选多分组与多节点排除（按分组名+uuid，大小写不敏感
   assert.deepEqual(included.map((n) => n.uuid), ["c", "e"]);
   assert.deepEqual(skipped.map((n) => n.uuid), ["a", "b", "d"]);
 
+  // 勾了具体节点 a（game），game 整组排除失效：同组 b 保留；
+  // aws 没勾具体节点，整组排除照常；e 单独勾选排除
   const multi = plugin.filterNodes(nodes, {
     excludeGroupsChecked: ["game", "aws"],
     excludeUuids: ["e", "A"],
   });
-  assert.deepEqual(multi.included, []);
-  assert.equal(multi.skipped.length, 5);
+  assert.deepEqual(multi.included.map((n) => n.uuid), ["b"]);
+  assert.deepEqual(multi.skipped.map((n) => n.uuid), ["a", "c", "d", "e"]);
 
   const none = plugin.filterNodes(nodes, {});
   assert.equal(none.included.length, 5);
+});
+
+test("排除规则举例：game 4台勾分组+具体3台=排除3保留1，新加不自动排除", () => {
+  const game = [1, 2, 3, 4].map((i) => ({ uuid: "g" + i, name: "game-" + i, group: "game" }));
+  const onlyGroup = plugin.filterNodes(game, { excludeGroupsChecked: ["game"], excludeUuids: [] });
+  assert.equal(onlyGroup.skipped.length, 4);
+  const withSpecific = plugin.filterNodes(
+    [...game, { uuid: "g5", name: "game-5", group: "game" }],
+    { excludeGroupsChecked: ["game"], excludeUuids: ["g1", "g2", "g3"] },
+  );
+  assert.deepEqual(withSpecific.skipped.map((n) => n.uuid), ["g1", "g2", "g3"]);
+  assert.deepEqual(withSpecific.included.map((n) => n.uuid), ["g4", "g5"]);
+});
+
+test("周报累积聚合也按具体节点失效规则（没勾的同组节点计入）", () => {
+  const dayStart = plugin.beijingDayStartMs(SUN_0900_BJ) - 24 * 3600 * 1000;
+  const nodes = [1, 2, 3, 4].map((i) => ({ uuid: "g" + i, name: "game-" + i, group: "game" }));
+  const config = { excludeGroupsChecked: ["game"], excludeUuids: ["g1", "g2", "g3"] };
+  const { included } = plugin.filterNodes(nodes, config);
+  const saved = {};
+  for (const n of nodes) saved[n.uuid] = { ...n, up: 10, down: 20, total: 30, samples: 5, complete: true };
+  const all = { [plugin.dateKey(dayStart)]: { startMs: dayStart, nodes: saved } };
+  const { stats } = plugin.aggregateStoredDays(all, { startMs: dayStart, endMs: dayStart + 24 * 3600 * 1000 }, included, config);
+  assert.deepEqual(stats.map((s) => s.uuid), ["g4"]);
+  assert.equal(stats[0].total, 30);
 });
 
 test("计数器跳变不虚增（guog 双计数器场景）", () => {
