@@ -10,19 +10,19 @@ const SUN_0900_BJ = Date.UTC(2026, 11, 27, 1, 0, 0);
 // 北京时间 2026-12-28 09:00（周一）
 const MON_0900_BJ = Date.UTC(2026, 11, 28, 1, 0, 0);
 
-test("周期边界按北京时间", () => {
+test("统计周期边界按 UTC 0 点（北京时间 08:00），发送仍按北京时间", () => {
   const daily = plugin.periodRange("daily", SUN_0900_BJ);
-  // 昨天 = 北京时间 12-26 00:00 ~ 12-27 00:00
-  assert.equal(daily.startMs, Date.UTC(2026, 11, 25, 16, 0, 0));
-  assert.equal(daily.endMs, Date.UTC(2026, 11, 26, 16, 0, 0));
+  // 昨天 = UTC 12-26 00:00 ~ 12-27 00:00（北京时间 12-26 08:00 ~ 12-27 08:00）
+  assert.equal(daily.startMs, Date.UTC(2026, 11, 26, 0, 0, 0));
+  assert.equal(daily.endMs, Date.UTC(2026, 11, 27, 0, 0, 0));
 
   const weekly = plugin.periodRange("weekly", SUN_0900_BJ);
-  // 本周一 12-21 00:00 ~ 今天当前时刻（北京时间）
-  assert.equal(weekly.startMs, Date.UTC(2026, 11, 20, 16, 0, 0));
+  // 本周一 UTC 12-21 00:00 ~ 当前时刻
+  assert.equal(weekly.startMs, Date.UTC(2026, 11, 21, 0, 0, 0));
   assert.equal(weekly.endMs, SUN_0900_BJ);
 
   const monthly = plugin.periodRange("monthly", SUN_0900_BJ);
-  assert.equal(monthly.startMs, Date.UTC(2026, 10, 30, 16, 0, 0)); // 12-01 00:00 BJ
+  assert.equal(monthly.startMs, Date.UTC(2026, 11, 1, 0, 0, 0)); // 12-01 00:00 UTC
   assert.equal(monthly.endMs, SUN_0900_BJ);
 });
 
@@ -67,7 +67,7 @@ test("排除规则举例：game 4台勾分组+具体3台=排除3保留1，新加
 });
 
 test("周报累积聚合也按具体节点失效规则（没勾的同组节点计入）", () => {
-  const dayStart = plugin.beijingDayStartMs(SUN_0900_BJ) - 24 * 3600 * 1000;
+  const dayStart = plugin.utcDayStartMs(SUN_0900_BJ) - 24 * 3600 * 1000;
   const nodes = [1, 2, 3, 4].map((i) => ({ uuid: "g" + i, name: "game-" + i, group: "game" }));
   const config = { excludeGroupsChecked: ["game"], excludeUuids: ["g1", "g2", "g3"] };
   const { included } = plugin.filterNodes(nodes, config);
@@ -249,8 +249,8 @@ test("load 注册每分钟 cron 与手动 RPC", () => {
   assert.deepEqual(server.calls[4], ["rpc", "plugin:trafficReportNow"]);
 });
 
-// 北京时间某日 00:00 的 epoch ms
-const bjDay = (y, m, d) => Date.UTC(y, m - 1, d) - 8 * 3600 * 1000;
+// UTC 某日 00:00 的 epoch ms（累积按 UTC 日存）
+const utcDay = (y, m, d) => Date.UTC(y, m - 1, d);
 const savedNode = (uuid, name, group, upGB, downGB) => ({
   uuid, name, group, up: upGB * GB, down: downGB * GB,
   total: (upGB + downGB) * GB, samples: 288, complete: true,
@@ -262,7 +262,7 @@ test("日报计算时存入累积 daily 数据", async () => {
   plugin._resetExclusions(); plugin.setExclusions({groups:["game"],uuids:[]}); plugin._setServer(mockServer({}));
   await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
   const daily = plugin._getDaily();
-  // 昨天 = 北京时间 2026-12-26
+  // 昨天 = UTC 2026-12-26
   assert.ok(daily["2026-12-26"], JSON.stringify(Object.keys(daily)));
   assert.equal(daily["2026-12-26"].nodes.b.up, 1 * GB);
   assert.equal(daily["2026-12-26"].nodes.b.down, 2 * GB);
@@ -275,11 +275,11 @@ test("周报本周完整日用累积求和，今天实时查合并", async () =>
   plugin._resetDaily();
   const server = mockServer({});
   plugin._resetExclusions(); plugin.setExclusions({groups:["game"],uuids:[]}); plugin._setServer(server);
-  // 本周 12-21 ~ 12-26 完整日存好（今天 12-27 实时查，mock 无今日增量）：node-b 每天 ↑1 ↓2，另混入 game 记录
+  // 本周 UTC 12-21 ~ 12-26 完整日存好（今天 UTC 12-27 实时查，mock 无今日增量）：node-b 每天 ↑1 ↓2，另混入 game 记录
   const daily = {};
   for (let d = 21; d <= 26; d += 1) {
     daily["2026-12-" + d] = {
-      startMs: bjDay(2026, 12, d),
+      startMs: utcDay(2026, 12, d),
       nodes: {
         b: savedNode("b", "node-b", "aws", 1, 2),
         c: savedNode("c", "node-c", "aws", 0.5, 0.5),
@@ -316,7 +316,7 @@ test("周报缺失日期逐日查指标补并存入累积，报告不列缺失�
   // 只存了 12-26 一天（mock 指标也只有这一天有数据）
   plugin._setDaily({
     "2026-12-26": {
-      startMs: bjDay(2026, 12, 26),
+      startMs: utcDay(2026, 12, 26),
       nodes: { b: savedNode("b", "node-b", "aws", 1, 2), c: savedNode("c", "node-c", "aws", 1, 2) },
     },
   });
@@ -351,10 +351,10 @@ test("tick 在发送时间前也补齐最近日数据（日报禁用时同样）
 test("累积清理 70 天前旧数据", () => {
   plugin._resetDaily();
   plugin._setDaily({
-    "2026-09-01": { startMs: bjDay(2026, 9, 1), nodes: {} },
-    "2026-12-25": { startMs: bjDay(2026, 12, 25), nodes: {} },
+    "2026-09-01": { startMs: utcDay(2026, 9, 1), nodes: {} },
+    "2026-12-25": { startMs: utcDay(2026, 12, 25), nodes: {} },
   });
-  plugin.storeDay(bjDay(2026, 12, 26), [], SUN_0900_BJ);
+  plugin.storeDay(utcDay(2026, 12, 26), [], SUN_0900_BJ);
   const daily = plugin._getDaily();
   assert.equal(daily["2026-09-01"], undefined);
   assert.ok(daily["2026-12-25"]);
@@ -382,9 +382,9 @@ test("流量清零：只清累积保留防重，旧日期不回补", async () =>
   assert.equal(Object.keys(plugin._getSent()).length, 1); // 防重保留
 
   // 清零前日期不再存入累积；清零当天起可存
-  plugin.storeDay(bjDay(2026, 12, 26), [], SUN_0900_BJ);
+  plugin.storeDay(utcDay(2026, 12, 26), [], SUN_0900_BJ);
   assert.equal(plugin._getDaily()["2026-12-26"], undefined);
-  plugin.storeDay(bjDay(2026, 12, 27), [], SUN_0900_BJ);
+  plugin.storeDay(utcDay(2026, 12, 27), [], SUN_0900_BJ);
   assert.ok(plugin._getDaily()["2026-12-27"]);
 
   // tick 不回补清零前最近 4 天
@@ -399,7 +399,7 @@ test("流量清零：只清累积保留防重，旧日期不回补", async () =>
 test("清零双开关：两个都开才清，只开一个不清，关掉重新待命", () => {
   plugin._resetDaily();
   plugin._resetState();
-  plugin._setDaily({ "2026-12-26": { startMs: bjDay(2026, 12, 26), nodes: {} } });
+  plugin._setDaily({ "2026-12-26": { startMs: utcDay(2026, 12, 26), nodes: {} } });
   const both = { resetAccumulated: true, resetConfirm: true };
   const onlyFirst = { resetAccumulated: true, resetConfirm: false };
   const onlySecond = { resetAccumulated: false, resetConfirm: true };
@@ -412,7 +412,7 @@ test("清零双开关：两个都开才清，只开一个不清，关掉重新�
   // 两个都开才清
   assert.ok(plugin.maybeResetFromConfig(both, SUN_0900_BJ));
   assert.deepEqual(plugin._getDaily(), {});
-  plugin._setDaily({ "2026-12-27": { startMs: bjDay(2026, 12, 27), nodes: {} } });
+  plugin._setDaily({ "2026-12-27": { startMs: utcDay(2026, 12, 27), nodes: {} } });
   assert.equal(plugin.maybeResetFromConfig(both, SUN_0900_BJ), null); // 一直开着不重复清
   assert.ok(plugin._getDaily()["2026-12-27"]);
   assert.equal(plugin.maybeResetFromConfig(onlyFirst, SUN_0900_BJ), null); // 关掉任一解除待命
@@ -428,17 +428,17 @@ test("本周内清零：周报从清零时刻起算，清零前不回补不标�
   plugin._resetState();
   const server = mockServer({});
   plugin._setServer(server);
-  plugin.resetAccumulated(SUN_0900_BJ); // 本周日 12-27 09:00 清零
+  plugin.resetAccumulated(SUN_0900_BJ); // 本周日 UTC 12-27 01:00（北京时间 09:00）清零
   const r = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ, dryRun: true });
   // 清零时刻即当前：连指标都不用查，更不补查清零前完整日
   assert.equal(server.calls.filter((c) => c[0] === "public:queryMetrics").length, 0);
-  assert.match(r.text, /流量周报 2026-12-27 09:00 ~ 2026-12-27 09:00/);
+  assert.match(r.text, /流量周报 2026-12-27 01:00 ~ 2026-12-27 01:00（UTC）/);
   assert.match(r.text, /总计 ↑ 0\.00 B ↓ 0\.00 B = 0\.00 B/);
   assert.doesNotMatch(r.text, /缺失/);
   assert.doesNotMatch(r.text, /2026-12-21/);
   // 月报同理：本月内清零从清零时刻起算
   const m = await plugin.runReport("monthly", { nowMs: SUN_0900_BJ, dryRun: true });
-  assert.match(m.text, /流量月报 2026-12-27 09:00 ~ 2026-12-27 09:00/);
+  assert.match(m.text, /流量月报 2026-12-27 01:00 ~ 2026-12-27 01:00（UTC）/);
   assert.match(m.text, /总计 ↑ 0\.00 B/);
   plugin._resetState();
   plugin._resetDaily();
@@ -465,16 +465,16 @@ function counterServer(pointsGB) {
     },
   };
 }
-const bjTime = (y, m, d, h) => Date.UTC(y, m - 1, d, h) - 8 * 3600 * 1000;
+const utcTime = (y, m, d, h, min) => Date.UTC(y, m - 1, d, h, min || 0);
 
 test("清零当天清零前的流量不算进周报/月报，只算清零时刻之后", async () => {
   plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
-  // 12-27 00:00 累计 10GB，08:00 涨到 11（清零前），09:00 清零，10:00 涨到 11.5（清零后）
+  // UTC 12-27 00:00 累计 10GB，08:00 涨到 11（清零前），09:00 清零，10:00 涨到 11.5（清零后）
   plugin._setServer(counterServer([
-    [bjTime(2026, 12, 27, 0), 10], [bjTime(2026, 12, 27, 8), 11], [bjTime(2026, 12, 27, 10), 11.5],
+    [utcTime(2026, 12, 27, 0), 10], [utcTime(2026, 12, 27, 8), 11], [utcTime(2026, 12, 27, 10), 11.5],
   ]));
-  plugin.resetAccumulated(bjTime(2026, 12, 27, 9));
-  const now = bjTime(2026, 12, 27, 11);
+  plugin.resetAccumulated(utcTime(2026, 12, 27, 9));
+  const now = utcTime(2026, 12, 27, 11);
   const w = await plugin.runReport("weekly", { nowMs: now, dryRun: true });
   assert.match(w.text, /node-b：↑ 512\.00 MB ↓ 512\.00 MB = 1\.00 GB/); // 不是含清零前的 1.50
   const m = await plugin.runReport("monthly", { nowMs: now, dryRun: true });
@@ -484,14 +484,14 @@ test("清零当天清零前的流量不算进周报/月报，只算清零时刻�
 
 test("清零当天过后累积只存清零后那一段，次日周报不把清零前加回来", async () => {
   plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
-  // 12-26：00:00=10，11:00=11（清零前），12:00 清零，13:00=11.25；12-27 08:00=11.5
+  // UTC 12-26：11:00=11（清零前），12:00 清零，13:00=11.25；12-27 00:30=11.5
   plugin._setServer(counterServer([
-    [bjTime(2026, 12, 25, 23), 10], [bjTime(2026, 12, 26, 11), 11],
-    [bjTime(2026, 12, 26, 13), 11.25], [bjTime(2026, 12, 27, 8), 11.5],
+    [utcTime(2026, 12, 25, 23), 10], [utcTime(2026, 12, 26, 11), 11],
+    [utcTime(2026, 12, 26, 13), 11.25], [utcTime(2026, 12, 27, 0, 30), 11.5],
   ]));
-  const resetAt = bjTime(2026, 12, 26, 12);
+  const resetAt = utcTime(2026, 12, 26, 12);
   plugin.resetAccumulated(resetAt);
-  // 次日日报发昨天整日（↑1.25），但存入累积的只有清零后那段（↑0.25）
+  // 次日日报发昨天 UTC 整日（↑1.25），但存入累积的只有清零后那段（↑0.25）
   const d = await plugin.runReport("daily", { nowMs: SUN_0900_BJ, dryRun: true });
   assert.match(d.text, /node-b：↑ 1\.25 GB/);
   const stored = plugin._getDaily()["2026-12-26"];
@@ -499,7 +499,7 @@ test("清零当天过后累积只存清零后那一段，次日周报不把清�
   assert.equal(stored.nodes.b.up, 0.25 * GB);
   // 周报：清零后那段 0.25 + 今天 0.25 = 0.50，清零前的 1GB 不回来
   const w = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ, dryRun: true });
-  assert.match(w.text, /流量周报 2026-12-26 12:00 ~/);
+  assert.match(w.text, /流量周报 2026-12-26 12:00 ~ .*（UTC）/);
   assert.match(w.text, /node-b：↑ 512\.00 MB ↓ 512\.00 MB = 1\.00 GB/);
   assert.doesNotMatch(w.text, /2026-12-21/);
   plugin._resetState(); plugin._resetDaily();
@@ -625,10 +625,10 @@ test("TG 报告清零时间行：没清零不显示，清零后日报/周报/月
     const r = await plugin.runReport(kind, { nowMs: SUN_0900_BJ, dryRun: true });
     assert.doesNotMatch(r.text, /清零时间/);
   }
-  plugin.resetAccumulated(SUN_0900_BJ); // 2026-12-27 09:00 北京时间清零
+  plugin.resetAccumulated(SUN_0900_BJ); // UTC 2026-12-27 01:00（北京时间 09:00）清零
   for (const kind of ["daily", "weekly", "monthly"]) {
     const r = await plugin.runReport(kind, { nowMs: SUN_0900_BJ, dryRun: true });
-    assert.match(r.text, /清零时间：2026-12-27 09:00（北京时间）/);
+    assert.match(r.text, /清零时间：2026-12-27 01:00（UTC）/);
   }
   plugin._resetState(); plugin._resetDaily();
 });
@@ -657,4 +657,35 @@ test("直发 TG 拼表头：周报/月报状态对应，system 不拼", async ()
   } finally {
     delete global.fetch;
   }
+});
+
+test("旧版北京时间日累积与 UTC 日对不上：当缺失补查覆盖，不直接计入", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  const server = mockServer({});
+  plugin._setServer(server);
+  // 旧版存的 12-26 是北京时间日（startMs=UTC 12-25 16:00），数值故意写大
+  plugin._setDaily({
+    "2026-12-26": {
+      startMs: Date.UTC(2026, 11, 25, 16, 0, 0),
+      nodes: { b: savedNode("b", "node-b", "aws", 100, 100) },
+    },
+  });
+  const r = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ, dryRun: true });
+  assert.match(r.text, /流量周报 2026-12-21 00:00 ~ 2026-12-27 01:00（UTC）/);
+  assert.match(r.text, /node-b：↑ 1\.00 GB ↓ 2\.00 GB/); // 按 UTC 日实查，不是旧累积的 100GB
+  const stored = plugin._getDaily()["2026-12-26"];
+  assert.equal(stored.startMs, Date.UTC(2026, 11, 26, 0, 0, 0)); // 覆盖为 UTC 日
+  assert.equal(stored.nodes.b.up, 1 * GB);
+});
+
+test("升级过渡防重：本周期已按旧北京时间口径发过，换 UTC 口径不重复发", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  const server = mockServer({});
+  plugin._setServer(server);
+  // 旧日报标记：昨天北京时间日起始 = UTC 12-25 16:00
+  plugin._getSent()["daily:" + Date.UTC(2026, 11, 25, 16, 0, 0)] = new Date(SUN_0900_BJ).toISOString();
+  const r = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+  assert.equal(r.skipped, true);
+  assert.equal(server.calls.filter((c) => c[0] === "admin:sendNotification").length, 0);
+  plugin._resetSent();
 });

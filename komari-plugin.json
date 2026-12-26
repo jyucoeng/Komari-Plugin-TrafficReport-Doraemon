@@ -5,8 +5,8 @@
       {
         "default": true,
         "help": {
-          "en": "Send yesterday's traffic daily. Default: on.",
-          "zh_CN": "每天发送昨天流量。默认：开。"
+          "en": "Send yesterday's traffic daily (UTC day boundary). Default: on.",
+          "zh_CN": "每天发送昨天流量（统计按 UTC 0 点，即北京时间 08:00 分界）。默认：开。"
         },
         "key": "dailyEnabled",
         "name": {
@@ -31,8 +31,8 @@
       {
         "default": true,
         "help": {
-          "en": "Send this week (Monday to now). Default: on.",
-          "zh_CN": "发送本周（周一至当前时刻）流量。默认：开。"
+          "en": "Send this week (Monday 00:00 UTC to now). Default: on.",
+          "zh_CN": "发送本周（周一 UTC 00:00 至当前时刻）流量。默认：开。"
         },
         "key": "weeklyEnabled",
         "name": {
@@ -71,8 +71,8 @@
       {
         "default": false,
         "help": {
-          "en": "Send this month (1st to now). Default: off.",
-          "zh_CN": "发送本月（1 号至当前时刻）流量。默认：关。"
+          "en": "Send this month (1st 00:00 UTC to now). Default: off.",
+          "zh_CN": "发送本月（1 号 UTC 00:00 至当前时刻）流量。默认：关。"
         },
         "key": "monthlyEnabled",
         "name": {
@@ -163,7 +163,7 @@
     ],
     "type": "managed"
   },
-  "description": "定时发送流量日报/周报/月报。累计计数器口径防跳变虚增，排除在管理页面勾选分组/节点。",
+  "description": "定时发送流量日报/周报/月报，统计按 UTC 0 点分界、发送时间按北京时间。累计计数器口径防跳变虚增，排除在管理页面勾选分组/节点。",
   "entry": "script.js",
   "name": {
     "en": "Traffic Report (Doraemon)",
@@ -186,5 +186,5 @@
     "timeout": 120
   },
   "short": "traffic-report-doraemon",
-  "version": "0.4.3"
+  "version": "0.4.4"
 }

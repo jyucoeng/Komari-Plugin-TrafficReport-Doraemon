@@ -2,7 +2,7 @@
 // 口径与主题 v1.0.51 一致：查累计计数器 net.total.up/down（last 聚合），
 // 只计「超过已见最大值」的增量。共享宿主节点计数器在两套值之间跳变、
 // 或重启回落再涨回旧值，都不会重复计入，避免日报虚增到 TB 级。
-// 周期边界按北京时间（UTC+8，无夏令时）算，不依赖服务器时区。
+// 统计周期边界按 UTC 0 点（北京时间 08:00）算；发送时间仍按北京时间判断。
 // 面板指标只保留约 4 天，周报/月报不能直接查 7/30 天指标：每天把当日
 // 各节点流量存入插件持久目录 daily.json 按日期累积，周/月报优先用累积
 // 日数据求和，缺失日期再逐日查指标补（补到的数据同样存入累积）。
@@ -79,12 +79,7 @@ function filterNodes(nodes, config) {
   return { included, skipped };
 }
 
-// 北京时间某时刻所在日的 00:00（返回真实 epoch ms）
-function beijingDayStartMs(nowMs) {
-  const shifted = nowMs + BEIJING_OFFSET_MS;
-  return Math.floor(shifted / DAY_MS) * DAY_MS - BEIJING_OFFSET_MS;
-}
-
+// 发送时刻按北京时间判断（统计边界按 UTC，见 utcDayStartMs）
 function beijingParts(nowMs) {
   const d = new Date(nowMs + BEIJING_OFFSET_MS);
   return {
@@ -94,6 +89,21 @@ function beijingParts(nowMs) {
     dow: d.getUTCDay(), // 0=周日
     hour: d.getUTCHours(),
     minute: d.getUTCMinutes(),
+  };
+}
+
+// UTC 某时刻所在日的 00:00（统计日边界，= 北京时间 08:00）
+function utcDayStartMs(nowMs) {
+  return Math.floor(nowMs / DAY_MS) * DAY_MS;
+}
+
+function utcParts(nowMs) {
+  const d = new Date(nowMs);
+  return {
+    year: d.getUTCFullYear(),
+    month: d.getUTCMonth(), // 0-11
+    date: d.getUTCDate(),
+    dow: d.getUTCDay(), // 0=周日
   };
 }
 
@@ -119,22 +129,37 @@ function weekdayOf(value) {
   return Number.isFinite(n) && n >= 1 && n <= 7 ? Math.floor(n) : 1;
 }
 
-// 周期：日报=昨天，周报=本周一到今天当前时刻，月报=本月1号到今天当前时刻
+// 统计周期（UTC 边界）：日报=昨天 UTC 日，周报=本周一 UTC 00:00 到当前时刻，
+// 月报=本月 1 号 UTC 00:00 到当前时刻。发送时刻仍按北京时间配置判断（见 tick）。
 function periodRange(kind, nowMs) {
-  const todayStart = beijingDayStartMs(nowMs);
+  const todayStart = utcDayStartMs(nowMs);
   if (kind === "daily") return { startMs: todayStart - DAY_MS, endMs: todayStart };
   if (kind === "weekly") {
-    const dow = beijingParts(nowMs).dow;
+    const dow = utcParts(nowMs).dow;
     const daysSinceMonday = (dow + 6) % 7;
     const thisMonday = todayStart - daysSinceMonday * DAY_MS;
     return { startMs: thisMonday, endMs: nowMs };
   }
   if (kind === "monthly") {
-    const p = beijingParts(nowMs);
-    const thisMonth = Date.UTC(p.year, p.month, 1) - BEIJING_OFFSET_MS;
+    const p = utcParts(nowMs);
+    const thisMonth = Date.UTC(p.year, p.month, 1);
     return { startMs: thisMonth, endMs: nowMs };
   }
   throw new Error("unknown report kind: " + kind);
+}
+
+// 旧版北京时间统计周期的起始时刻：仅用于升级过渡防重——本周期已按旧口径
+// 定时发过时，换 UTC 口径后同一周期不再重复发；下一周期起始不同，不受影响。
+function legacyBeijingPeriodStartMs(kind, nowMs) {
+  const shifted = nowMs + BEIJING_OFFSET_MS;
+  const todayStart = Math.floor(shifted / DAY_MS) * DAY_MS - BEIJING_OFFSET_MS;
+  if (kind === "daily") return todayStart - DAY_MS;
+  if (kind === "weekly") return todayStart - ((beijingParts(nowMs).dow + 6) % 7) * DAY_MS;
+  if (kind === "monthly") {
+    const p = beijingParts(nowMs);
+    return Date.UTC(p.year, p.month, 1) - BEIJING_OFFSET_MS;
+  }
+  return null;
 }
 
 function fmtBeijing(ms) {
@@ -152,15 +177,24 @@ function fmtBeijingSec(ms) {
   return fmtBeijing(ms) + ":" + String(d.getUTCSeconds()).padStart(2, "0");
 }
 
-// 北京时间日期键 YYYY-MM-DD（入参为该日 00:00 的 epoch ms）
-function dateKey(dayStartMs) {
-  return fmtBeijing(dayStartMs).slice(0, 10);
+function fmtUtc(ms) {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return (
+    d.getUTCFullYear() + "-" + pad(d.getUTCMonth() + 1) + "-" + pad(d.getUTCDate()) +
+    " " + pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes())
+  );
 }
 
-// [startMs,endMs) 内每个北京时间日的 00:00
+// UTC 日期键 YYYY-MM-DD（入参为该 UTC 日 00:00 的 epoch ms，累积按 UTC 日存）
+function dateKey(dayStartMs) {
+  return fmtUtc(dayStartMs).slice(0, 10);
+}
+
+// [startMs,endMs) 内每个 UTC 日的 00:00
 function eachDayStart(startMs, endMs) {
   const days = [];
-  for (let t = beijingDayStartMs(startMs); t < endMs; t += DAY_MS) days.push(t);
+  for (let t = utcDayStartMs(startMs); t < endMs; t += DAY_MS) days.push(t);
   return days;
 }
 
@@ -244,12 +278,12 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   const sumUp = sorted.reduce((s, x) => s + x.up, 0);
   const sumDown = sorted.reduce((s, x) => s + x.down, 0);
   const lines = [
-    "📊 流量" + KIND_LABEL[kind] + " " + fmtBeijing(range.startMs) + " ~ " + fmtBeijing(range.endMs) + "（北京时间）",
+    "📊 流量" + KIND_LABEL[kind] + " " + fmtUtc(range.startMs) + " ~ " + fmtUtc(range.endMs) + "（UTC）",
     "总计 ↑ " + formatBytes(sumUp) + " ↓ " + formatBytes(sumDown) + " = " + formatBytes(sumUp + sumDown) +
       "（" + sorted.length + " 台" + (skippedCount ? "，已排除 " + skippedCount + " 台" : "") + "）",
   ];
   if (resetAtMsValue != null && Number.isFinite(resetAtMsValue)) {
-    lines.push("清零时间：" + fmtBeijing(resetAtMsValue) + "（北京时间）");
+    lines.push("清零时间：" + fmtUtc(resetAtMsValue) + "（UTC）");
   }
   lines.push("");
   for (const s of sorted) {
@@ -359,12 +393,12 @@ function resetAccumulated(nowMs) {
   const clearedDays = Object.keys(dailyStore().read() || {}).length;
   dailyStore().write({});
   const state = stateStore().read() || {};
-  state.resetCutoffMs = beijingDayStartMs(now); // 兼容旧版字段
+  state.resetCutoffMs = utcDayStartMs(now); // 清零所在 UTC 日 00:00（兼容旧版字段）
   state.resetAtMs = now;
   state.resetAt = new Date(now).toISOString();
   stateStore().write(state);
   console.log("[traffic-report] accumulated traffic reset at " + fmtBeijing(now) + " (Beijing), cleared " + clearedDays + " day(s)");
-  return { reset: true, clearedDays, cutoff: dateKey(state.resetCutoffMs), resetAt: state.resetAt, resetAtBeijing: fmtBeijing(now) };
+  return { reset: true, clearedDays, cutoff: dateKey(state.resetCutoffMs), resetAt: state.resetAt, resetAtBeijing: fmtBeijing(now), resetAtUtc: fmtUtc(now) };
 }
 
 // 最近一次清零的精确时刻（epoch ms）；旧版只存了 resetAt ISO / 截止日时也能读
@@ -378,7 +412,7 @@ function resetAtMs() {
 
 function resetCutoffMs() {
   const at = resetAtMs();
-  return at == null ? null : beijingDayStartMs(at);
+  return at == null ? null : utcDayStartMs(at);
 }
 
 // 某日累积记录是否可信：清零当天只认「清零时刻之后那一段」的记录
@@ -386,6 +420,9 @@ function resetCutoffMs() {
 // 清零前流量，不能用，要删掉按清零时刻重新查那一段。
 function storedDayUsable(dayStartMs, record) {
   if (!record || !record.nodes) return false;
+  // 旧版按北京时间日存的累积（startMs 是北京 00:00）与 UTC 日对不上，不能用，
+  // 当缺失处理，逐日补查后按 UTC 日覆盖
+  if (record.startMs != null && record.startMs !== dayStartMs) return false;
   const at = resetAtMs();
   if (at == null) return true;
   if (dayStartMs + DAY_MS <= at) return false; // 整日在清零前
@@ -446,7 +483,7 @@ function storeDay(dayStartMs, stats, nowMs, options) {
     all[dateKey(dayStartMs)].partialFromMs = options.partialFromMs;
   }
   // 清理过旧日期
-  const cutoff = dateKey(beijingDayStartMs(nowMs != null ? nowMs : Date.now()) - DAILY_KEEP_DAYS * DAY_MS);
+  const cutoff = dateKey(utcDayStartMs(nowMs != null ? nowMs : Date.now()) - DAILY_KEEP_DAYS * DAY_MS);
   for (const key of Object.keys(all)) if (key < cutoff) delete all[key];
   store.write(all);
   return all;
@@ -471,13 +508,16 @@ function aggregateStoredDays(all, range, included, config) {
   const universe = [...included];
   for (const dayStart of eachDayStart(range.startMs, range.endMs)) {
     const record = all && all[dateKey(dayStart)];
-    if (record && record.nodes) universe.push(...Object.values(record.nodes));
+    if (record && record.nodes && (record.startMs == null || record.startMs === dayStart)) {
+      universe.push(...Object.values(record.nodes));
+    }
   }
   const { groups: effectiveGroups, excludedUuids } = exclusionSets(universe, config);
   for (const dayStart of eachDayStart(range.startMs, range.endMs)) {
     const key = dateKey(dayStart);
     const record = all && all[key];
-    if (!record || !record.nodes) {
+    // 旧版北京时间日累积 startMs 对不上 UTC 日：当缺失，补查后覆盖
+    if (!record || !record.nodes || (record.startMs != null && record.startMs !== dayStart)) {
       missingDays.push(dayStart);
       continue;
     }
@@ -563,7 +603,7 @@ async function fetchSeries(kind, range, uuids) {
   return all;
 }
 
-// 查某一天（北京时间）各节点流量
+// 查某一天（UTC 日）各节点流量
 async function fetchDayStats(dayStartMs, included) {
   return fetchRangeStats(dayStartMs, dayStartMs + DAY_MS, included);
 }
@@ -603,7 +643,7 @@ async function collectDay(dayStartMs, included, options) {
 // 插件停机一两天或中途安装也能在指标过期前把日数据攒下来。
 const BACKFILL_DAYS = 4;
 async function collectRecentDays(config, nowMs) {
-  const todayStart = beijingDayStartMs(nowMs);
+  const todayStart = utcDayStartMs(nowMs);
   const all = dailyStore().read() || {};
   const wanted = [];
   const resetAt = resetAtMs();
@@ -635,13 +675,13 @@ async function collectRecentDays(config, nowMs) {
 // 清零当天只算清零时刻之后那一段（累积里存的也是这一段），今天实时查同样
 // 从清零时刻起——清零后立刻发周报/月报，当前就是 0。
 async function statsForRange(range, included, config, nowMs) {
-  const todayStart = beijingDayStartMs(nowMs);
+  const todayStart = utcDayStartMs(nowMs);
   const resetAt = resetAtMs();
   const effectiveStartMs = resetAt != null ? Math.max(range.startMs, resetAt) : range.startMs;
   const effectiveRange = { startMs: effectiveStartMs, endMs: range.endMs };
   // 清零当天若存的是旧版整日记录（含清零前流量），先删掉，改为按清零时刻补查那一段
   if (resetAt != null && effectiveStartMs === resetAt && resetAt < todayStart) {
-    const resetDayStart = beijingDayStartMs(resetAt);
+    const resetDayStart = utcDayStartMs(resetAt);
     const all = dailyStore().read() || {};
     const record = all[dateKey(resetDayStart)];
     if (record && !storedDayUsable(resetDayStart, record)) {
@@ -741,7 +781,8 @@ async function runReport(kind, options) {
 
   const store = sentStore();
   const sent = store.read();
-  if (!opts.force && sent[marker]) {
+  const legacyMarker = kind + ":" + legacyBeijingPeriodStartMs(kind, nowMs);
+  if (!opts.force && (sent[marker] || sent[legacyMarker])) {
     return { skipped: true, reason: "already-sent", marker };
   }
 
@@ -874,7 +915,7 @@ function unload() {
 
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
-    DEFAULTS, parseList, filterNodes, exclusionSets, beijingDayStartMs, beijingParts, periodRange,
+    DEFAULTS, parseList, filterNodes, exclusionSets, beijingParts, utcDayStartMs, utcParts, fmtUtc, periodRange,
     timeToMinutes, weekdayOf,
     dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, telegramHeader, splitMessage,
     storeDay, aggregateStoredDays, collectDay, collectRecentDays, statsForRange,
