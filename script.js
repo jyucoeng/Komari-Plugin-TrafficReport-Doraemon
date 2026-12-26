@@ -240,7 +240,7 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays) {
   const lines = [
     "📊 流量" + KIND_LABEL[kind] + " " + fmtBeijing(range.startMs) + " ~ " + fmtBeijing(range.endMs) + "（北京时间）",
     "总计 ↑ " + formatBytes(sumUp) + " ↓ " + formatBytes(sumDown) + " = " + formatBytes(sumUp + sumDown) +
-      "（" + sorted.length + " 台" + (skippedCount ? "，排除 " + skippedCount + " 台" : "") + "）",
+      "（" + sorted.length + " 台" + (skippedCount ? "，已排除 " + skippedCount + " 台" : "") + "）",
   ];
   if (incompleteDays && incompleteDays.length) {
     lines.push("⚠️ 以下日期数据缺失/不完整（指标已过期且无累积记录），未计入或只计入部分：" + incompleteDays.join("、"));

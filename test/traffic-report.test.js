@@ -162,7 +162,7 @@ test("runReport：勾选排除 game，走 system 渠道，防重复", async () =
   assert.equal(r1.via, "system");
   assert.match(r1.text, /node-b/);
   assert.doesNotMatch(r1.text, /guog/);
-  assert.match(r1.text, /排除 1 台/);
+  assert.match(r1.text, /已排除 1 台/);
   assert.match(r1.text, /3\.00 GB/); // 每台 ↑1 ↓2
 
   const query = server.calls.find((c) => c[0] === "public:queryMetrics");
