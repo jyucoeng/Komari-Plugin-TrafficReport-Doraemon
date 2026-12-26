@@ -24,6 +24,12 @@
 <body>
 <h1>流量报告</h1>
 <p>清掉周报/月报的累积流量数据（daily.json），从今天起重新累积。日报照常发送，防重复发送标记保留。</p>
+<h2 style="font-size:16px;margin:24px 0 8px">排除勾选</h2>
+<p>勾选的分组/节点不计入日报/周报/月报。节点按内部 ID 保存，重名、改名都不影响；勾选分组后该组新加节点也自动排除。配置里的文本排除仍然有效，两者叠加。</p>
+<div id="exclList">加载节点中…</div>
+<button id="saveExclBtn" type="button" style="margin-top:12px">保存排除勾选</button>
+<div id="exclStatus" role="status" style="margin-top:10px;font-size:14px"></div>
+<h2 style="font-size:16px;margin:28px 0 8px">流量清零</h2>
 <button id="resetBtn" class="danger" type="button">流量清零</button>
 <div id="status" role="status"></div>
 
@@ -88,6 +94,63 @@
         status.textContent = "清零失败：" + (err && err.message ? err.message : err);
       })
       .then(function () { confirmBtn.disabled = false; });
+  });
+
+  // ---- 排除勾选 ----
+  var exclList = document.getElementById("exclList");
+  var exclStatus = document.getElementById("exclStatus");
+  function rpc(method, params) {
+    return fetch("/api/rpc2", {
+      method: "POST", credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: Date.now(), method: method, params: params || {} })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d && d.error) throw new Error(JSON.stringify(d.error));
+      return d && d.result;
+    });
+  }
+  function esc(t) { return String(t == null ? "" : t).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  Promise.all([rpc("common:getNodes"), rpc("plugin:trafficReportGetExclusions")])
+    .then(function (res) {
+      var raw = res[0] || {};
+      var nodes = Array.isArray(raw) ? raw : Object.values(raw);
+      var excl = res[1] || {};
+      var checkedUuids = {};
+      (excl.uuids || []).forEach(function (u) { checkedUuids[String(u).toLowerCase()] = true; });
+      var checkedGroups = {};
+      (excl.groups || []).forEach(function (g) { checkedGroups[String(g).toLowerCase()] = true; });
+      var byGroup = {};
+      nodes.forEach(function (n) {
+        var g = n.group || "（无分组）";
+        (byGroup[g] = byGroup[g] || []).push(n);
+      });
+      var html = "";
+      Object.keys(byGroup).sort().forEach(function (g) {
+        html += '<div style="margin:12px 0"><label style="font-weight:600"><input type="checkbox" class="excl-group" value="' +
+          esc(g) + '"' + (checkedGroups[g.toLowerCase()] ? " checked" : "") + "> 分组：" + esc(g) +
+          "（" + byGroup[g].length + " 台）</label><div style='margin:6px 0 0 22px;display:flex;flex-wrap:wrap;gap:6px 18px'>";
+        byGroup[g].sort(function (a, b) { return String(a.name).localeCompare(String(b.name)); }).forEach(function (n) {
+          html += '<label><input type="checkbox" class="excl-node" value="' + esc(n.uuid) + '"' +
+            (checkedUuids[String(n.uuid).toLowerCase()] ? " checked" : "") + "> " + esc(n.name || n.uuid) + "</label>";
+        });
+        html += "</div></div>";
+      });
+      exclList.innerHTML = html || "没有节点。";
+    })
+    .catch(function (err) { exclList.textContent = "加载失败：" + (err && err.message ? err.message : err); });
+  document.getElementById("saveExclBtn").addEventListener("click", function () {
+    var uuids = [], groups = [];
+    exclList.querySelectorAll(".excl-node:checked").forEach(function (el) { uuids.push(el.value); });
+    exclList.querySelectorAll(".excl-group:checked").forEach(function (el) { groups.push(el.value); });
+    exclStatus.textContent = "保存中…";
+    rpc("plugin:trafficReportSetExclusions", { uuids: uuids, groups: groups })
+      .then(function (r) {
+        exclStatus.textContent = r && r.saved
+          ? "已保存：排除 " + r.groups.length + " 个分组、" + r.uuids.length + " 个节点，下次发送生效。"
+          : "保存失败：" + JSON.stringify(r);
+      })
+      .catch(function (err) { exclStatus.textContent = "保存失败：" + (err && err.message ? err.message : err); });
   });
 })();
 </script>

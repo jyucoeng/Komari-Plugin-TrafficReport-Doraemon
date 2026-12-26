@@ -208,7 +208,9 @@ test("load 注册整点 cron 与手动 RPC", () => {
   plugin.load();
   assert.deepEqual(server.calls[0], ["cron", "0 * * * *"]);
   assert.deepEqual(server.calls[1], ["rpc", "plugin:trafficReportReset"]);
-  assert.deepEqual(server.calls[2], ["rpc", "plugin:trafficReportNow"]);
+  assert.deepEqual(server.calls[2], ["rpc", "plugin:trafficReportGetExclusions"]);
+  assert.deepEqual(server.calls[3], ["rpc", "plugin:trafficReportSetExclusions"]);
+  assert.deepEqual(server.calls[4], ["rpc", "plugin:trafficReportNow"]);
 });
 
 // 北京时间某日 00:00 的 epoch ms
@@ -385,4 +387,30 @@ test("周报清零前缺失日期不回补、按缺失标注", async () => {
   assert.match(r.text, /2026-12-21/);
   plugin._resetState();
   plugin._resetDaily();
+});
+
+test("勾选排除按 uuid（重名只排除勾的那台）+ 勾选分组", () => {
+  const nodes = [
+    { uuid: "u1", name: "same", group: "aws" },
+    { uuid: "u2", name: "same", group: "aws" },
+    { uuid: "u3", name: "node-c", group: "game" },
+    { uuid: "u4", name: "node-d", group: "aws" },
+  ];
+  plugin._resetExclusions();
+  const saved = plugin.setExclusions({ uuids: ["u1", "u1"], groups: ["game"] });
+  assert.deepEqual(saved.uuids, ["u1"]);
+  assert.deepEqual(plugin.getExclusions(), { uuids: ["u1"], groups: ["game"] });
+  const { included, skipped } = plugin.filterNodes(nodes, {
+    excludeGroups: "", excludeNodes: "",
+    excludeUuids: plugin.getExclusions().uuids,
+    excludeGroupsChecked: plugin.getExclusions().groups,
+  });
+  assert.deepEqual(included.map((n) => n.uuid), ["u2", "u4"]);
+  assert.deepEqual(skipped.map((n) => n.uuid), ["u1", "u3"]);
+  // 文本排除兼容叠加
+  const both = plugin.filterNodes(nodes, {
+    excludeGroups: "", excludeNodes: "node-d", excludeUuids: ["u1"], excludeGroupsChecked: [],
+  });
+  assert.deepEqual(both.included.map((n) => n.uuid), ["u2", "u3"]);
+  plugin._resetExclusions();
 });

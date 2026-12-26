@@ -46,14 +46,18 @@ function parseList(value) {
 
 function filterNodes(nodes, config) {
   const groups = new Set(parseList(config.excludeGroups).map((g) => g.toLowerCase()));
+  // 页面勾选排除的分组（存 exclusions.json，getConfig 合并进来）
+  for (const g of parseList(config.excludeGroupsChecked)) groups.add(g.toLowerCase());
   const excluded = new Set(parseList(config.excludeNodes).map((n) => n.toLowerCase()));
+  // 页面勾选排除的节点 uuid：重名也稳，改名不失效
+  const excludedUuids = new Set(parseList(config.excludeUuids).map((u) => u.toLowerCase()));
   const included = [];
   const skipped = [];
   for (const node of nodes || []) {
     const group = String(node.group == null ? "" : node.group).trim().toLowerCase();
     const name = String(node.name == null ? "" : node.name).trim().toLowerCase();
     const uuid = String(node.uuid == null ? "" : node.uuid).trim().toLowerCase();
-    if (groups.has(group) || excluded.has(name) || excluded.has(uuid)) skipped.push(node);
+    if (groups.has(group) || excluded.has(name) || excluded.has(uuid) || excludedUuids.has(uuid)) skipped.push(node);
     else included.push(node);
   }
   return { included, skipped };
@@ -237,6 +241,7 @@ function splitMessage(text, limit) {
 let memorySent = {};
 let memoryDaily = {};
 let memoryState = {};
+let memoryExclusions = {};
 function jsonStore(filename, getMemory, setMemory) {
   try {
     if (typeof __storageDir__ !== "undefined" && __storageDir__) {
@@ -263,6 +268,25 @@ function dailyStore() {
 // state.json：清零状态（开关待命标记 + 清零截止日），与防重 sent.json 分开存
 function stateStore() {
   return jsonStore("state.json", () => memoryState, (data) => { memoryState = data; });
+}
+
+// exclusions.json：管理页面勾选的排除项 {uuids:[], groups:[]}
+function exclusionsStore() {
+  return jsonStore("exclusions.json", () => memoryExclusions, (data) => { memoryExclusions = data; });
+}
+function getExclusions() {
+  const data = exclusionsStore().read() || {};
+  return { uuids: parseList(data.uuids), groups: parseList(data.groups) };
+}
+function setExclusions(params) {
+  const data = {
+    uuids: [...new Set(parseList(params && params.uuids))],
+    groups: [...new Set(parseList(params && params.groups))],
+    updatedAt: new Date().toISOString(),
+  };
+  exclusionsStore().write(data);
+  console.log("[traffic-report] exclusions saved: " + data.uuids.length + " node(s), " + data.groups.length + " group(s)");
+  return { saved: true, uuids: data.uuids, groups: data.groups };
 }
 
 // 流量清零：只清累积 daily.json，保留 sent.json 防重标记。
@@ -390,7 +414,11 @@ async function getConfig() {
   if (server && server.getConfig) {
     try { saved = (await server.getConfig()) || {}; } catch (e) { saved = {}; }
   }
-  return Object.assign({}, DEFAULTS, saved);
+  const config = Object.assign({}, DEFAULTS, saved);
+  const checked = getExclusions();
+  config.excludeUuids = checked.uuids;
+  config.excludeGroupsChecked = checked.groups;
+  return config;
 }
 
 async function fetchNodes() {
@@ -639,6 +667,8 @@ function load() {
       }
       return resetAccumulated(Date.now());
     });
+    server.registerRPC("plugin:trafficReportGetExclusions", () => getExclusions());
+    server.registerRPC("plugin:trafficReportSetExclusions", (params) => setExclusions(params || {}));
     server.registerRPC("plugin:trafficReportNow", (params) => {
       const kind = (params && params.kind) || "daily";
       runReport(kind, { dryRun: !!(params && params.dryRun), force: !!(params && params.force) })
@@ -659,7 +689,7 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULTS, parseList, filterNodes, beijingDayStartMs, beijingParts, periodRange,
     dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, splitMessage,
     storeDay, aggregateStoredDays, collectDay, collectRecentDays, statsForRange,
-    resetAccumulated, maybeResetFromConfig, resetCutoffMs,
+    resetAccumulated, maybeResetFromConfig, resetCutoffMs, getExclusions, setExclusions,
     runReport, tick, load, unload,
     _setServer(s) { server = s; },
     _resetSent() { memorySent = {}; },
@@ -669,5 +699,6 @@ if (typeof module !== "undefined" && module.exports) {
     _resetState() { memoryState = {}; },
     _getState() { return memoryState; },
     _getSent() { return memorySent; },
+    _resetExclusions() { memoryExclusions = {}; },
   };
 }
