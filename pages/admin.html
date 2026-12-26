@@ -209,7 +209,19 @@
       ? effective.map(function (n) {
           return esc(n.name || n.uuid) + ' <span style="opacity:.6;font-size:12px">[' + esc(n.group || "无分组") + "]</span>";
         }).join("、")
-      : "无，全部节点都计入报告") + "</div>";
+      : "无") + "</div>";
+    var effectiveUuidSet = {};
+    effective.forEach(function (n) { effectiveUuidSet[String(n.uuid).toLowerCase()] = true; });
+    var included = allNodes.filter(function (n) { return !effectiveUuidSet[String(n.uuid).toLowerCase()]; })
+      .sort(function (a, b) {
+        return String(a.group || "").localeCompare(String(b.group || "")) ||
+          String(a.name).localeCompare(String(b.name));
+      });
+    html += '<div style="margin-top:8px"><strong>将会发送流量通知的节点（' + included.length + " 台）：</strong>" + (included.length
+      ? included.map(function (n) {
+          return esc(n.name || n.uuid) + ' <span style="opacity:.6;font-size:12px">[' + esc(n.group || "无分组") + "]</span>";
+        }).join("、")
+      : "无，全部节点都被排除") + "</div>";
     exclPreview.innerHTML = html;
   }
   exclGroupList.addEventListener("change", renderPreview);
