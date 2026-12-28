@@ -290,8 +290,8 @@ test("周报本周完整日用累积求和，今天实时查合并", async () =>
   plugin._setDaily(daily);
   const r = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ });
   assert.equal(r.sent, true);
-  assert.match(r.text, /node-b：↑ 6\.00 GB ↓ 12\.00 GB = 18\.00 GB/);
-  assert.match(r.text, /node-c：↑ 3\.00 GB ↓ 3\.00 GB = 6\.00 GB/);
+  assert.match(r.text, /node-b \[aws\]：↑ 6\.00 GB ↓ 12\.00 GB = 18\.00 GB/);
+  assert.match(r.text, /node-c \[aws\]：↑ 3\.00 GB ↓ 3\.00 GB = 6\.00 GB/);
   assert.doesNotMatch(r.text, /guog/); // 累积里的 game 按当前配置排除
   assert.doesNotMatch(r.text, /缺失/);
   assert.equal(server.calls.filter((c) => c[0] === "public:queryMetrics").length, 1); // 只查今天未完日
@@ -329,7 +329,7 @@ test("周报缺失日期逐日查指标补并存入累积，报告不列缺失�
   for (const d of [21, 22, 23, 24, 25]) assert.ok(daily["2026-12-" + d], "missing 12-" + d);
   assert.equal(daily["2026-12-27"], undefined);
   // 有数据的 12-26 计入，缺失日期不在报告里列出
-  assert.match(r.text, /node-b：↑ 1\.00 GB ↓ 2\.00 GB/);
+  assert.match(r.text, /node-b \[aws\]：↑ 1\.00 GB ↓ 2\.00 GB/);
   assert.doesNotMatch(r.text, /缺失/);
 });
 
@@ -476,9 +476,9 @@ test("清零当天清零前的流量不算进周报/月报，只算清零时刻�
   plugin.resetAccumulated(utcTime(2026, 12, 27, 9));
   const now = utcTime(2026, 12, 27, 11);
   const w = await plugin.runReport("weekly", { nowMs: now, dryRun: true });
-  assert.match(w.text, /node-b：↑ 512\.00 MB ↓ 512\.00 MB = 1\.00 GB/); // 不是含清零前的 1.50
+  assert.match(w.text, /node-b \[aws\]：↑ 512\.00 MB ↓ 512\.00 MB = 1\.00 GB/); // 不是含清零前的 1.50
   const m = await plugin.runReport("monthly", { nowMs: now, dryRun: true });
-  assert.match(m.text, /node-b：↑ 512\.00 MB ↓ 512\.00 MB = 1\.00 GB/);
+  assert.match(m.text, /node-b \[aws\]：↑ 512\.00 MB ↓ 512\.00 MB = 1\.00 GB/);
   plugin._resetState(); plugin._resetDaily();
 });
 
@@ -493,14 +493,14 @@ test("清零当天过后累积只存清零后那一段，次日周报不把清�
   plugin.resetAccumulated(resetAt);
   // 次日日报发昨天 UTC 整日（↑1.25），但存入累积的只有清零后那段（↑0.25）
   const d = await plugin.runReport("daily", { nowMs: SUN_0900_BJ, dryRun: true });
-  assert.match(d.text, /node-b：↑ 1\.25 GB/);
+  assert.match(d.text, /node-b \[aws\]：↑ 1\.25 GB/);
   const stored = plugin._getDaily()["2026-12-26"];
   assert.equal(stored.partialFromMs, resetAt);
   assert.equal(stored.nodes.b.up, 0.25 * GB);
   // 周报：清零后那段 0.25 + 今天 0.25 = 0.50，清零前的 1GB 不回来
   const w = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ, dryRun: true });
   assert.match(w.text, /流量周报 2026-12-26 12:00 ~ .*（UTC）/);
-  assert.match(w.text, /node-b：↑ 512\.00 MB ↓ 512\.00 MB = 1\.00 GB/);
+  assert.match(w.text, /node-b \[aws\]：↑ 512\.00 MB ↓ 512\.00 MB = 1\.00 GB/);
   assert.doesNotMatch(w.text, /2026-12-21/);
   plugin._resetState(); plugin._resetDaily();
 });
@@ -672,7 +672,7 @@ test("旧版北京时间日累积与 UTC 日对不上：当缺失补查覆盖，
   });
   const r = await plugin.runReport("weekly", { nowMs: SUN_0900_BJ, dryRun: true });
   assert.match(r.text, /流量周报 2026-12-21 00:00 ~ 2026-12-27 01:00（UTC）/);
-  assert.match(r.text, /node-b：↑ 1\.00 GB ↓ 2\.00 GB/); // 按 UTC 日实查，不是旧累积的 100GB
+  assert.match(r.text, /node-b \[aws\]：↑ 1\.00 GB ↓ 2\.00 GB/); // 按 UTC 日实查，不是旧累积的 100GB
   const stored = plugin._getDaily()["2026-12-26"];
   assert.equal(stored.startMs, Date.UTC(2026, 11, 26, 0, 0, 0)); // 覆盖为 UTC 日
   assert.equal(stored.nodes.b.up, 1 * GB);
@@ -688,4 +688,40 @@ test("升级过渡防重：本周期已按旧北京时间口径发过，换 UTC 
   assert.equal(r.skipped, true);
   assert.equal(server.calls.filter((c) => c[0] === "admin:sendNotification").length, 0);
   plugin._resetSent();
+});
+
+test("详细行节点名带分组：日报/周报/月报统一，空分组不加括号", () => {
+  const range = { startMs: Date.UTC(2026, 11, 26), endMs: Date.UTC(2026, 11, 27) };
+  const stats = [
+    { uuid: "x", name: "小叮当-日本东京🐢-arm", group: "dan", up: GB, down: 2 * GB, total: 3 * GB, samples: 5 },
+    { uuid: "y", name: "无分组节点", group: "", up: GB, down: GB, total: 2 * GB, samples: 5 },
+    { uuid: "z", name: "空格分组节点", group: "  ", up: 0, down: 0, total: 0, samples: 0 },
+  ];
+  for (const kind of ["daily", "weekly", "monthly"]) {
+    const text = plugin.buildReport(kind, range, stats, 0, [], null);
+    assert.match(text, /小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
+    assert.match(text, /无分组节点：↑ 1\.00 GB/);
+    assert.doesNotMatch(text, /\[\s*\]/); // 不出现空括号
+  }
+});
+
+test("周/月聚合分组以最新节点列表为准，已删除节点用累积里存的分组", () => {
+  const dayStart = plugin.utcDayStartMs(SUN_0900_BJ) - 24 * 3600 * 1000;
+  // 当前列表里 b 已从 aws 改到 dan；gone 已不在当前列表
+  const included = [{ uuid: "b", name: "node-b", group: "dan" }];
+  const all = {
+    [plugin.dateKey(dayStart)]: {
+      startMs: dayStart,
+      nodes: {
+        b: savedNode("b", "node-b", "aws", 1, 2),
+        gone: savedNode("gone", "gone-node", "oracle", 1, 1),
+      },
+    },
+  };
+  const { stats } = plugin.aggregateStoredDays(
+    all, { startMs: dayStart, endMs: dayStart + 24 * 3600 * 1000 }, included, {},
+  );
+  const text = plugin.buildReport("weekly", { startMs: dayStart, endMs: dayStart + 24 * 3600 * 1000 }, stats, 0, [], null);
+  assert.match(text, /node-b \[dan\]：/);
+  assert.match(text, /gone-node \[oracle\]：/);
 });

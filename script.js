@@ -287,8 +287,11 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   }
   lines.push("");
   for (const s of sorted) {
+    // 详细行节点名后带分组：节点名 [分组]；分组为空不加空括号
+    const group = String(s.group == null ? "" : s.group).trim();
+    const displayName = group ? s.name + " [" + group + "]" : s.name;
     lines.push(
-      s.name + "：↑ " + formatBytes(s.up) + " ↓ " + formatBytes(s.down) + " = " + formatBytes(s.total) +
+      displayName + "：↑ " + formatBytes(s.up) + " ↓ " + formatBytes(s.down) + " = " + formatBytes(s.total) +
         (s.samples === 0 ? "（无数据）" : ""),
     );
   }
