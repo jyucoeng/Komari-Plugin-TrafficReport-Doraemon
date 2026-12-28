@@ -28,6 +28,7 @@ const DEFAULTS = {
   weeklyTime: "09:00", // 周报几点几分发送
   monthlyDay: 1, // 月报每月几号发送（1-31，超过当月天数按月末）
   monthlyTime: "09:00", // 月报几点几分发送
+  showGroupInDetail: true, // 详细行节点名后显示 [分组]；关=只显示节点名。默认开，老配置无此字段也按开
   channel: "system", // system=复用面板通知渠道；telegram=直发 Bot API
   telegramBotToken: "",
   telegramChatId: "",
@@ -273,7 +274,10 @@ function formatBytes(bytes) {
 const KIND_LABEL = { daily: "日报", weekly: "周报", monthly: "月报" };
 
 // resetAtMsValue：最近一次清零时刻；清零过才在报告里显示一行清零时间，没清零不显示
-function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMsValue) {
+// showGroupValue：详细行是否在节点名后加 [分组]（配置 showGroupInDetail）；
+// 缺省/未传按开处理，只有明确为 false（或字符串 "false"）才关
+function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMsValue, showGroupValue) {
+  const showGroup = showGroupValue !== false && showGroupValue !== "false";
   const sorted = [...stats].sort((a, b) => b.total - a.total);
   const sumUp = sorted.reduce((s, x) => s + x.up, 0);
   const sumDown = sorted.reduce((s, x) => s + x.down, 0);
@@ -287,9 +291,10 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   }
   lines.push("");
   for (const s of sorted) {
-    // 详细行节点名后带分组：节点名 [分组]；分组为空不加空括号
+    // 详细行节点名后带分组：节点名 [分组]；分组为空不加空括号；
+    // 配置关掉时只显示节点名（与 v0.4.4 格式一致）
     const group = String(s.group == null ? "" : s.group).trim();
-    const displayName = group ? s.name + " [" + group + "]" : s.name;
+    const displayName = showGroup && group ? s.name + " [" + group + "]" : s.name;
     lines.push(
       displayName + "：↑ " + formatBytes(s.up) + " ↓ " + formatBytes(s.down) + " = " + formatBytes(s.total) +
         (s.samples === 0 ? "（无数据）" : ""),
@@ -815,7 +820,7 @@ async function runReport(kind, options) {
     ({ stats, incompleteDays, effectiveRange } = await statsForRange(range, included, config, nowMs));
     if (effectiveRange) displayRange = effectiveRange;
   }
-  const text = buildReport(kind, displayRange, stats, skipped.length, incompleteDays, resetAtMs());
+  const text = buildReport(kind, displayRange, stats, skipped.length, incompleteDays, resetAtMs(), config.showGroupInDetail);
 
   if (opts.dryRun) return { dryRun: true, marker, text, stats, skipped: skipped.length };
 

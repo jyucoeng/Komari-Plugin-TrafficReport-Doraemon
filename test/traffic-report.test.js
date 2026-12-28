@@ -705,6 +705,34 @@ test("详细行节点名带分组：日报/周报/月报统一，空分组不加
   }
 });
 
+test("详细行显示分组开关：开/缺省带 [分组]，关只显示节点名（三报统一）", () => {
+  const range = { startMs: Date.UTC(2026, 11, 26), endMs: Date.UTC(2026, 11, 27) };
+  const stats = [
+    { uuid: "x", name: "小叮当-日本东京🐢-arm", group: "dan", up: GB, down: 2 * GB, total: 3 * GB, samples: 5 },
+  ];
+  assert.equal(plugin.DEFAULTS.showGroupInDetail, true); // 默认开
+  for (const kind of ["daily", "weekly", "monthly"]) {
+    // 开
+    assert.match(
+      plugin.buildReport(kind, range, stats, 0, [], null, true),
+      /小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/,
+    );
+    // 缺省（老配置无此字段，未传）按开
+    assert.match(
+      plugin.buildReport(kind, range, stats, 0, [], null),
+      /小叮当-日本东京🐢-arm \[dan\]：/,
+    );
+    assert.match(
+      plugin.buildReport(kind, range, stats, 0, [], null, undefined),
+      /小叮当-日本东京🐢-arm \[dan\]：/,
+    );
+    // 关：与 v0.4.4 格式一致，只显示节点名
+    const off = plugin.buildReport(kind, range, stats, 0, [], null, false);
+    assert.match(off, /小叮当-日本东京🐢-arm：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
+    assert.doesNotMatch(off, /\[dan\]/);
+  }
+});
+
 test("周/月聚合分组以最新节点列表为准，已删除节点用累积里存的分组", () => {
   const dayStart = plugin.utcDayStartMs(SUN_0900_BJ) - 24 * 3600 * 1000;
   // 当前列表里 b 已从 aws 改到 dan；gone 已不在当前列表
