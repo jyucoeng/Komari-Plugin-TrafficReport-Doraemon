@@ -753,3 +753,15 @@ test("周/月聚合分组以最新节点列表为准，已删除节点用累积�
   assert.match(text, /node-b \[dan\]：/);
   assert.match(text, /gone-node \[oracle\]：/);
 });
+
+test("插件页适配深色主题（双套变量+跟随面板信号，背景不透明）", () => {
+  const fs = require("node:fs");
+  const html = fs.readFileSync(require("node:path").join(__dirname, "../pages/admin.html"), "utf8");
+  assert.match(html, /:root\[data-theme="dark"\]/);
+  assert.match(html, /@media \(prefers-color-scheme:dark\)/);
+  assert.match(html, /background:var\(--bg\)/);
+  assert.doesNotMatch(html, /background:transparent/);
+  assert.match(html, /window\.parent\.document/);
+  assert.match(html, /button\.danger\{background:#dc2626/);
+  assert.match(html, /v0\.4\.7/);
+});

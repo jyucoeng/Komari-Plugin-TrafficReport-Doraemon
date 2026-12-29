@@ -3,41 +3,66 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>流量定期报告（Doraemon版）v0.4.6</title>
+<title>流量定期报告（Doraemon版）v0.4.7</title>
 <style>
-  body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:24px;color:#1f2937;background:transparent}
-  @media (prefers-color-scheme:dark){body{color:#e5e7eb}}
+  /* 深/浅双套变量：默认浅色；html[data-theme="dark"]（JS 检测面板主题后写入）
+     或系统 prefers-color-scheme 深色时切深色。背景不再透明，避免面板深色下白底浅字。 */
+  :root{
+    --bg:#ffffff;--text:#1f2937;--heading:#111827;--muted:#4b5563;
+    --border:#d1d5db;--border-strong:#9ca3af;
+    --btn-bg:#ffffff;--btn-text:#111827;--btn-border:#d1d5db;
+    --card-bg:#ffffff;--preview-bg:#f9fafb;
+    --success:#15803d;--error:#dc2626;--accent:#2563eb;color-scheme:light;
+  }
+  @media (prefers-color-scheme:dark){
+    :root:not([data-theme="light"]){
+      --bg:#121218;--text:#e5e7eb;--heading:#f9fafb;--muted:#b6bcc7;
+      --border:#3f3f4a;--border-strong:#6b7280;
+      --btn-bg:#26262e;--btn-text:#f3f4f6;--btn-border:#4b4b58;
+      --card-bg:#1c1c23;--preview-bg:#17171e;
+      --success:#4ade80;--error:#f87171;--accent:#60a5fa;color-scheme:dark;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#121218;--text:#e5e7eb;--heading:#f9fafb;--muted:#b6bcc7;
+    --border:#3f3f4a;--border-strong:#6b7280;
+    --btn-bg:#26262e;--btn-text:#f3f4f6;--btn-border:#4b4b58;
+    --card-bg:#1c1c23;--preview-bg:#17171e;
+    --success:#4ade80;--error:#f87171;--accent:#60a5fa;color-scheme:dark;
+  }
+  body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:24px;color:var(--text);background:var(--bg)}
+  h1,h2{color:var(--heading)}
   h1{font-size:20px;margin:0 0 8px}
-  p{font-size:14px;line-height:1.6;opacity:.85;max-width:560px}
-  button{font-size:14px;padding:8px 18px;border-radius:8px;border:1px solid #d1d5db;cursor:pointer;background:#fff;color:#111827}
+  p{font-size:14px;line-height:1.6;color:var(--muted);max-width:560px}
+  button{font-size:14px;padding:8px 18px;border-radius:8px;border:1px solid var(--btn-border);cursor:pointer;background:var(--btn-bg);color:var(--btn-text)}
+  button:hover{border-color:var(--border-strong)}
   button.danger{background:#dc2626;border-color:#dc2626;color:#fff}
   button:disabled{opacity:.5;cursor:default}
+  input[type="checkbox"]{accent-color:var(--accent)}
   #status{margin-top:14px;font-size:14px;white-space:pre-wrap}
   #exclStatus{margin-top:10px;font-size:14px}
   #sendStatus{margin-top:10px;font-size:14px}
-  #sendStatus.success{color:#15803d;font-weight:600}
-  #sendStatus.error{color:#dc2626;font-weight:600}
+  #sendStatus.success{color:var(--success);font-weight:600}
+  #sendStatus.error{color:var(--error);font-weight:600}
   .send-row{display:flex;gap:10px;flex-wrap:wrap}
-  #exclStatus.success{color:#15803d;font-weight:600}
-  #exclStatus.error{color:#dc2626;font-weight:600}
-  @media (prefers-color-scheme:dark){#exclStatus.success,#sendStatus.success{color:#4ade80}#exclStatus.error,#sendStatus.error{color:#f87171}}
+  #exclStatus.success{color:var(--success);font-weight:600}
+  #exclStatus.error{color:var(--error);font-weight:600}
   .overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;z-index:10}
   .overlay.open{display:flex}
-  .dialog{background:#fff;color:#111827;border-radius:12px;padding:22px;width:min(420px,90vw);box-shadow:0 12px 40px rgba(0,0,0,.3)}
+  .dialog{background:var(--card-bg);color:var(--text);border:1px solid var(--border);border-radius:12px;padding:22px;width:min(420px,90vw);box-shadow:0 12px 40px rgba(0,0,0,.3)}
   .dialog h2{font-size:16px;margin:0 0 10px}
   .dialog p{margin:0 0 18px}
   .dialog .row{display:flex;justify-content:flex-end;gap:10px}
-  fieldset.block{border:1px solid #d1d5db;border-radius:12px;padding:14px 16px 16px;margin:16px 0 0}
-  fieldset.block legend{font-size:14px;font-weight:600;padding:0 6px}
-  .preview{border:1px dashed #9ca3af;border-radius:12px;padding:12px 16px;margin-top:16px;font-size:14px;line-height:1.7}
-  .preview .preview-title{font-weight:600}
-  .rules{border:1px solid #d1d5db;border-radius:12px;padding:12px 16px;margin-top:12px;font-size:14px;line-height:1.7;max-width:720px}
+  fieldset.block{border:1px solid var(--border);border-radius:12px;padding:14px 16px 16px;margin:16px 0 0;background:var(--card-bg);color:var(--text)}
+  fieldset.block legend{font-size:14px;font-weight:600;padding:0 6px;color:var(--heading)}
+  .preview{border:1px dashed var(--border-strong);border-radius:12px;padding:12px 16px;margin-top:16px;font-size:14px;line-height:1.7;background:var(--preview-bg);color:var(--text)}
+  .preview .preview-title{font-weight:600;color:var(--heading)}
+  .rules{border:1px solid var(--border);border-radius:12px;padding:12px 16px;margin-top:12px;font-size:14px;line-height:1.7;max-width:720px;background:var(--card-bg);color:var(--text)}
   .rules[hidden]{display:none}
   .rules ul{margin:6px 0;padding-left:20px}
-  @media (prefers-color-scheme:dark){fieldset.block,.rules{border-color:#4b5563}.preview{border-color:#6b7280}}
   *{box-sizing:border-box}
   html,body{max-width:100%;overflow-x:hidden}
-  label{display:inline-flex;align-items:flex-start;gap:6px;max-width:100%;overflow-wrap:anywhere;line-height:1.5}
+  label{display:inline-flex;align-items:flex-start;gap:6px;max-width:100%;overflow-wrap:anywhere;line-height:1.5;color:var(--text)}
   label input[type="checkbox"]{flex:none;margin-top:3px;width:16px;height:16px}
   .preview,.rules,#status,#exclStatus,#sendStatus{overflow-wrap:anywhere;word-break:break-word}
   @media (max-width:640px){
@@ -53,9 +78,67 @@
     .send-row{flex-direction:column}
   }
 </style>
+<script>
+/* 跟随面板深/浅：插件页在面板 iframe 里，优先读父页面主题信号
+   （同源时 html 的 class/data-theme/color-scheme、body 背景明度、localStorage 主题键），
+   读不到再退回系统 prefers-color-scheme（CSS 媒体查询兜底）。 */
+(function () {
+  function fromValue(v) {
+    if (v == null) return null;
+    v = String(v).toLowerCase();
+    if (v.indexOf("dark") >= 0) return "dark";
+    if (v.indexOf("light") >= 0) return "light";
+    return null;
+  }
+  function luminance(rgb) {
+    var m = /rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\)/.exec(rgb || "");
+    if (!m || (m[4] != null && parseFloat(m[4]) === 0)) return null;
+    return (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
+  }
+  function detect() {
+    try {
+      var pd = window.parent && window.parent !== window ? window.parent.document : null;
+      if (pd) {
+        var el = pd.documentElement, body = pd.body;
+        var t = fromValue(el.getAttribute("data-theme")) || fromValue(el.getAttribute("data-color-mode")) ||
+          fromValue(el.className) || (body && fromValue(body.className)) ||
+          fromValue(el.style && el.style.colorScheme);
+        if (t) return t;
+        var lum = luminance(window.parent.getComputedStyle(body || el).backgroundColor);
+        if (lum != null) return lum < 0.5 ? "dark" : "light";
+      }
+    } catch (e) { /* 跨源或无父页面，走下面兜底 */ }
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && /theme|appearance|color-mode/i.test(k)) {
+          var v = fromValue(localStorage.getItem(k));
+          if (v) return v;
+        }
+      }
+    } catch (e) { /* 忽略 */ }
+    return null; // 拿不到信号：不写 data-theme，由 prefers-color-scheme 决定
+  }
+  function apply() {
+    var t = detect();
+    if (t) document.documentElement.setAttribute("data-theme", t);
+    else document.documentElement.removeAttribute("data-theme");
+  }
+  apply();
+  // 面板里切换深/浅时跟随：监听父页面 html 属性变化 + 定时复查（同源才有效）
+  try {
+    var pd2 = window.parent && window.parent !== window ? window.parent.document : null;
+    if (pd2 && window.MutationObserver) {
+      new MutationObserver(apply).observe(pd2.documentElement,
+        { attributes: true, attributeFilter: ["class", "data-theme", "data-color-mode", "style"] });
+    }
+  } catch (e) { /* 忽略 */ }
+  setInterval(apply, 2000);
+})();
+</script>
 </head>
 <body>
-<h1>流量定期报告（Doraemon版）v0.4.6</h1>
+<h1>流量定期报告（Doraemon版）v0.4.7</h1>
 <h2 style="font-size:16px;margin:24px 0 8px">排除勾选</h2>
 <p>勾选的分组/节点不计入日报/周报/月报。按节点勾选按内部 ID 保存，重名、改名都不影响。</p>
 <button id="rulesBtn" type="button" aria-expanded="false" aria-controls="rulesPanel">规则说明</button>
