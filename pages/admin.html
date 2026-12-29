@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>流量定期报告（Doraemon版）v0.4.7</title>
+<title>流量定期报告（Doraemon版）v0.4.8</title>
 <style>
   /* 深/浅双套变量：默认浅色；html[data-theme="dark"]（JS 检测面板主题后写入）
      或系统 prefers-color-scheme 深色时切深色。背景不再透明，避免面板深色下白底浅字。 */
@@ -79,66 +79,142 @@
   }
 </style>
 <script>
-/* 跟随面板深/浅：插件页在面板 iframe 里，优先读父页面主题信号
-   （同源时 html 的 class/data-theme/color-scheme、body 背景明度、localStorage 主题键），
-   读不到再退回系统 prefers-color-scheme（CSS 媒体查询兜底）。 */
+/* 跟随面板深/浅。面板（komari-web）实际信号形态：
+   - 外观设置存 localStorage 键 "appearance"，值 light/dark/system
+     （后台存裸字符串，前台主题存 JSON 字符串，两种都要认）；
+   - 深色时给 html 加 class "dark"，浅色时不加（没有 "light" 类）；
+   - Radix Theme 根节点（.radix-themes/.theme-root）带 light/dark 类；
+   - body 背景是 oklch(...) 格式，不是 rgb()，旧版只解析 rgb 必然落空，
+     再去扫所有含 theme/appearance 的键，会被前台主题的
+     appearance_default（如 dark）误导，面板切浅色插件仍深色。
+   检测顺序：父页面明确标记 → appearance 精确键 → 父页面背景明度
+   （含 oklch）→ 系统 prefers-color-scheme。不再扫任意键。 */
 (function () {
-  function fromValue(v) {
+  function exact(v) {
     if (v == null) return null;
-    v = String(v).toLowerCase();
-    if (v.indexOf("dark") >= 0) return "dark";
-    if (v.indexOf("light") >= 0) return "light";
+    v = String(v).trim().toLowerCase().replace(/^"|"$/g, "");
+    return v === "dark" || v === "light" || v === "system" ? v : null;
+  }
+  function systemTheme() {
+    try {
+      return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark" : "light";
+    } catch (e) { return "light"; }
+  }
+  function resolve(v) { return v === "system" ? systemTheme() : v; }
+  function classTheme(el) {
+    if (!el || !el.classList) return null;
+    if (el.classList.contains("dark") || el.classList.contains("dark-theme")) return "dark";
+    if (el.classList.contains("light") || el.classList.contains("light-theme")) return "light";
     return null;
   }
-  function luminance(rgb) {
-    var m = /rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?\)/.exec(rgb || "");
-    if (!m || (m[4] != null && parseFloat(m[4]) === 0)) return null;
-    return (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
+  function attrTheme(el) {
+    if (!el || !el.getAttribute) return null;
+    return resolve(exact(el.getAttribute("data-appearance")) ||
+      exact(el.getAttribute("data-theme")) ||
+      exact(el.getAttribute("data-color-mode")));
+  }
+  // 背景明度：认 rgb()/rgba()、oklch(L ...)、hsl()；透明返回 null
+  function luminance(color) {
+    if (!color) return null;
+    color = String(color).trim().toLowerCase();
+    var m = /^oklch\(\s*([\d.]+)(%?)\b[^)]*?(?:\/\s*([\d.]+)(%?))?\s*\)$/.exec(color);
+    if (m) {
+      if (m[3] != null && parseFloat(m[3]) === 0) return null;
+      return m[2] === "%" ? parseFloat(m[1]) / 100 : parseFloat(m[1]);
+    }
+    m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+)(%?))?\s*\)$/.exec(color);
+    if (m) {
+      if (m[4] != null && parseFloat(m[4]) === 0) return null;
+      return (0.2126 * m[1] + 0.7152 * m[2] + 0.0722 * m[3]) / 255;
+    }
+    m = /^hsla?\(\s*[\d.]+(?:deg)?[,\s]+[\d.]+%[,\s]+([\d.]+)%(?:[,\s/]+([\d.]+)(%?))?\s*\)$/.exec(color);
+    if (m) {
+      if (m[2] != null && parseFloat(m[2]) === 0) return null;
+      return parseFloat(m[1]) / 100;
+    }
+    return null;
+  }
+  function parentDoc() {
+    try {
+      return window.parent && window.parent !== window ? window.parent.document : null;
+    } catch (e) { return null; }
   }
   function detect() {
-    try {
-      var pd = window.parent && window.parent !== window ? window.parent.document : null;
-      if (pd) {
-        var el = pd.documentElement, body = pd.body;
-        var t = fromValue(el.getAttribute("data-theme")) || fromValue(el.getAttribute("data-color-mode")) ||
-          fromValue(el.className) || (body && fromValue(body.className)) ||
-          fromValue(el.style && el.style.colorScheme);
-        if (t) return t;
-        var lum = luminance(window.parent.getComputedStyle(body || el).backgroundColor);
-        if (lum != null) return lum < 0.5 ? "dark" : "light";
-      }
-    } catch (e) { /* 跨源或无父页面，走下面兜底 */ }
-    try {
-      for (var i = 0; i < localStorage.length; i++) {
-        var k = localStorage.key(i);
-        if (k && /theme|appearance|color-mode/i.test(k)) {
-          var v = fromValue(localStorage.getItem(k));
-          if (v) return v;
+    var pd = parentDoc();
+    if (pd) {
+      var root = pd.documentElement;
+      // 1) 父页面明确标记：html 属性/类、Radix Theme 根节点类
+      var t = attrTheme(root) || classTheme(root) || classTheme(pd.body);
+      if (t) return t;
+      var themeRoot = null;
+      try { themeRoot = pd.querySelector(".radix-themes, .theme-root"); } catch (e) { /* 忽略 */ }
+      t = attrTheme(themeRoot) || classTheme(themeRoot);
+      if (t) return t;
+      // iframe 祖先链上的标记（插件页就嵌在内容区里）
+      try {
+        var el = window.frameElement;
+        while (el && el !== pd.body) {
+          t = attrTheme(el) || classTheme(el);
+          if (t) return t;
+          el = el.parentElement;
         }
-      }
+      } catch (e) { /* 忽略 */ }
+    }
+    // 2) 外观设置精确键（与面板同源共享；system 跟系统）
+    try {
+      var stored = exact(localStorage.getItem("appearance"));
+      if (stored) return resolve(stored);
     } catch (e) { /* 忽略 */ }
-    return null; // 拿不到信号：不写 data-theme，由 prefers-color-scheme 决定
+    if (pd) {
+      // 3) 面板浅色时 html 无 dark 类：有 Radix 根节点却无深色标记即浅色
+      try {
+        if (pd.querySelector(".radix-themes, .theme-root")) return "light";
+      } catch (e) { /* 忽略 */ }
+      // 4) 父页面背景明度兜底（祖先链 → body → html，含 oklch）
+      try {
+        var chain = [];
+        var node = window.frameElement;
+        while (node) { chain.push(node); node = node.parentElement; }
+        if (pd.body) chain.push(pd.body);
+        chain.push(pd.documentElement);
+        for (var i = 0; i < chain.length; i++) {
+          var lum = luminance(window.parent.getComputedStyle(chain[i]).backgroundColor);
+          if (lum != null) return lum < 0.5 ? "dark" : "light";
+        }
+      } catch (e) { /* 忽略 */ }
+    }
+    // 5) 拿不到面板信号：跟系统
+    return systemTheme();
   }
   function apply() {
-    var t = detect();
-    if (t) document.documentElement.setAttribute("data-theme", t);
-    else document.documentElement.removeAttribute("data-theme");
+    document.documentElement.setAttribute("data-theme", detect());
   }
   apply();
-  // 面板里切换深/浅时跟随：监听父页面 html 属性变化 + 定时复查（同源才有效）
+  // 面板里切换深/浅时跟随：监听父页面 html/Radix 根节点类变化、
+  // appearance 键变化（storage 事件）+ 定时复查兜底
   try {
-    var pd2 = window.parent && window.parent !== window ? window.parent.document : null;
+    var pd2 = parentDoc();
     if (pd2 && window.MutationObserver) {
-      new MutationObserver(apply).observe(pd2.documentElement,
-        { attributes: true, attributeFilter: ["class", "data-theme", "data-color-mode", "style"] });
+      var obs = new MutationObserver(apply);
+      obs.observe(pd2.documentElement, { attributes: true, attributeFilter: ["class", "data-appearance", "data-theme", "data-color-mode", "style"] });
+      var tr = pd2.querySelector(".radix-themes, .theme-root");
+      if (tr) obs.observe(tr, { attributes: true, attributeFilter: ["class", "data-appearance", "data-theme"] });
     }
   } catch (e) { /* 忽略 */ }
-  setInterval(apply, 2000);
+  try {
+    window.addEventListener("storage", function (e) {
+      if (!e || e.key === "appearance" || e.key == null) apply();
+    });
+    var mq = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+    if (mq && mq.addEventListener) mq.addEventListener("change", apply);
+  } catch (e) { /* 忽略 */ }
+  setInterval(apply, 1000);
 })();
 </script>
 </head>
 <body>
-<h1>流量定期报告（Doraemon版）v0.4.7</h1>
+<h1>流量定期报告（Doraemon版）v0.4.8</h1>
 <h2 style="font-size:16px;margin:24px 0 8px">排除勾选</h2>
 <p>勾选的分组/节点不计入日报/周报/月报。按节点勾选按内部 ID 保存，重名、改名都不影响。</p>
 <button id="rulesBtn" type="button" aria-expanded="false" aria-controls="rulesPanel">规则说明</button>

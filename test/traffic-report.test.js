@@ -763,5 +763,66 @@ test("插件页适配深色主题（双套变量+跟随面板信号，背景不�
   assert.doesNotMatch(html, /background:transparent/);
   assert.match(html, /window\.parent\.document/);
   assert.match(html, /button\.danger\{background:#dc2626/);
-  assert.match(html, /v0\.4\.7/);
+  assert.match(html, /v0\.4\.8/);
+});
+
+test("插件页主题跟随：面板浅色不被 appearance_default/系统深色误导", () => {
+  const fs = require("node:fs");
+  const vm = require("node:vm");
+  const html = fs.readFileSync(require("node:path").join(__dirname, "../pages/admin.html"), "utf8");
+  assert.match(html, /v0\.4\.8/);
+  const script = html.match(/<script>\n\/\* 跟随面板深\/浅[\s\S]*?<\/script>/)[0]
+    .replace(/^<script>|<\/script>$/g, "");
+
+  // 模拟父页面：html 深色才有 dark 类，Radix 根节点带 light/dark 类，
+  // body 背景 oklch 格式（面板实际形态）
+  function run({ appearance, appearanceDefault, systemDark, htmlDark, radixClass, bodyBg }) {
+    const store = {};
+    if (appearance != null) store.appearance = appearance;
+    if (appearanceDefault != null) store.appearance_default = appearanceDefault;
+    const mkEl = (classes = [], attrs = {}) => ({
+      classList: { contains: (c) => classes.includes(c) },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      parentElement: null,
+    });
+    const themeRoot = radixClass ? mkEl(["radix-themes", radixClass]) : null;
+    const parentDoc = {
+      documentElement: mkEl(htmlDark ? ["dark"] : []),
+      body: mkEl([]),
+      querySelector: () => themeRoot,
+    };
+    let applied = null;
+    const sandbox = {
+      localStorage: { getItem: (k) => (k in store ? store[k] : null) },
+      document: { documentElement: { setAttribute: (k, v) => { if (k === "data-theme") applied = v; } } },
+      setInterval: () => 0,
+      MutationObserver: class { observe() {} },
+    };
+    sandbox.window = {
+      parent: { document: parentDoc, getComputedStyle: () => ({ backgroundColor: bodyBg || "oklch(1 0 0)" }) },
+      frameElement: null,
+      matchMedia: () => ({ matches: !!systemDark, addEventListener: () => {} }),
+      addEventListener: () => {},
+      MutationObserver: sandbox.MutationObserver,
+    };
+    vm.runInNewContext(script, sandbox);
+    return applied;
+  }
+
+  // 实测故障复现：面板切浅色（appearance=light、html 无 dark、Radix light、
+  // body oklch 白），系统深色 + appearance_default=dark 也不许误判深色
+  assert.equal(run({ appearance: "light", appearanceDefault: '"dark"', systemDark: true, radixClass: "light" }), "light");
+  assert.equal(run({ appearance: '"light"', systemDark: true, radixClass: "light" }), "light");
+  // 面板深色
+  assert.equal(run({ appearance: "dark", systemDark: false, htmlDark: true, radixClass: "dark", bodyBg: "oklch(0.145 0 0)" }), "dark");
+  // 面板跟随系统
+  assert.equal(run({ appearance: "system", systemDark: true, htmlDark: true, radixClass: "dark" }), "dark");
+  assert.equal(run({ appearance: '"system"', systemDark: false, radixClass: "light" }), "light");
+  // 无 appearance 键：Radix 标记 / oklch 背景明度兜底
+  assert.equal(run({ systemDark: true, radixClass: "light" }), "light");
+  assert.equal(run({ systemDark: false, radixClass: null, bodyBg: "oklch(0.145 0 0)" }), "dark");
+  assert.equal(run({ systemDark: true, radixClass: null, bodyBg: "oklch(1 0 0)" }), "light");
+  // 全无信号：跟系统
+  assert.equal(run({ systemDark: true, radixClass: null, bodyBg: "rgba(0, 0, 0, 0)" }), "dark");
+  assert.equal(run({ systemDark: false, radixClass: null, bodyBg: "rgba(0, 0, 0, 0)" }), "light");
 });
