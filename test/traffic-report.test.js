@@ -762,14 +762,14 @@ test("插件页适配深色主题（双套变量+跟随面板信号，背景不�
   assert.doesNotMatch(html, /background:transparent/);
   assert.match(html, /window\.parent\.document/);
   assert.match(html, /button\.danger\{background:#dc2626/);
-  assert.match(html, /v0\.4\.9/);
+  assert.match(html, /v0\.4\.10/);
 });
 
 test("插件页主题跟随：面板浅色不被 appearance_default/系统深色误导", () => {
   const fs = require("node:fs");
   const vm = require("node:vm");
   const html = fs.readFileSync(require("node:path").join(__dirname, "../pages/admin.html"), "utf8");
-  assert.match(html, /v0\.4\.9/);
+  assert.match(html, /v0\.4\.10/);
   const script = html.match(/<script>\n\/\* 跟随面板深\/浅[\s\S]*?<\/script>/)[0]
     .replace(/^<script>|<\/script>$/g, "");
 
@@ -871,4 +871,67 @@ test("防丢：日报指标全空时退用累积；无累积全零延迟不发�
   assert.equal(sent.sent, true);
   assert.ok(sent.text.includes("3.00 GB"), sent.text);
   assert.ok(!sent.text.includes("无数据"), sent.text);
+});
+
+test("防丢三报统一：数据不完整加警告行（不逐日列日期）", () => {
+  const range = { startMs: Date.UTC(2026, 11, 21), endMs: Date.UTC(2026, 11, 28) };
+  const stats = [{ uuid: "a", name: "node-a", group: "g", up: GB, down: GB, total: 2 * GB, samples: 5 }];
+  for (const kind of ["daily", "weekly", "monthly"]) {
+    const text = plugin.buildReport(kind, range, stats, 0, ["2026-12-28"], null);
+    assert.match(text, /⚠️ 数据不完整：本期有 1 天/);
+    assert.doesNotMatch(text, /2026-12-28（/);
+  }
+  assert.doesNotMatch(plugin.buildReport("weekly", range, stats, 0, [], null), /数据不完整/);
+});
+
+test("防丢周报：今日指标被清时用今日部分累积兜底，不静默变小", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  const emptyServer = {
+    async getConfig() { return {}; },
+    async call(method, params) {
+      if (method === "common:getNodes") return { a: { uuid: "a", name: "node-a", group: "aws" } };
+      if (method === "public:queryMetrics") return { series: params.entity_ids.flatMap((id) => [
+        { entity_id: id, metric_key: "net.total.up", points: [] },
+        { entity_id: id, metric_key: "net.total.down", points: [] },
+      ]) };
+      if (method === "admin:sendNotification") return { ok: true };
+      throw new Error("unexpected " + method);
+    },
+  };
+  plugin._setServer(emptyServer);
+  // 周一 09:00 北京 = UTC 周一 01:00，本周完整日无、今天部分累积已有 3GB
+  const todayStart = plugin.utcDayStartMs(MON_0900_BJ);
+  plugin.storeDay(todayStart, [{ uuid: "a", name: "node-a", group: "aws", up: GB, down: 2 * GB, total: 3 * GB, samples: 60, complete: false }],
+    MON_0900_BJ - 60000, { partialUntilMs: MON_0900_BJ - 60000 });
+  const r = await plugin.runReport("weekly", { nowMs: MON_0900_BJ, force: true });
+  assert.equal(r.sent, true);
+  assert.ok(r.text.includes("3.00 GB"), r.text);
+  assert.ok(!r.text.includes("无数据"), r.text);
+});
+
+test("防丢日报：实时查变小时并入昨日部分累积取最大值", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  const yesterday = plugin.periodRange("daily", SUN_0900_BJ).startMs;
+  // 指标只剩重启后一小段：↑0.1GB；累积里昨日已攒 ↑1 ↓2
+  const server = {
+    async getConfig() { return {}; },
+    async call(method, params) {
+      if (method === "common:getNodes") return { a: { uuid: "a", name: "node-a", group: "aws" } };
+      if (method === "public:queryMetrics") return { series: params.entity_ids.flatMap((id) => [
+        { entity_id: id, metric_key: "net.total.up", points: [
+          pt(new Date(yesterday - 300000).toISOString(), 10 * GB),
+          pt(new Date(yesterday + 3600000).toISOString(), 10.1 * GB)] },
+        { entity_id: id, metric_key: "net.total.down", points: [
+          pt(new Date(yesterday - 300000).toISOString(), 10 * GB),
+          pt(new Date(yesterday + 3600000).toISOString(), 10.1 * GB)] },
+      ]) };
+      if (method === "admin:sendNotification") return { ok: true };
+      throw new Error("unexpected " + method);
+    },
+  };
+  plugin._setServer(server);
+  plugin.storeDay(yesterday, [{ uuid: "a", name: "node-a", group: "aws", up: GB, down: 2 * GB, total: 3 * GB, samples: 200, complete: false }],
+    yesterday + 3600000, { partialUntilMs: yesterday + 3600000 });
+  const r = await plugin.runReport("daily", { nowMs: SUN_0900_BJ, force: true });
+  assert.ok(r.text.includes("3.00 GB"), r.text);
 });

@@ -289,6 +289,12 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   if (resetAtMsValue != null && Number.isFinite(resetAtMsValue)) {
     lines.push("清零时间：" + fmtUtc(resetAtMsValue) + "（UTC）");
   }
+  // 缺天/全零天/只有部分累积的天不静默算 0：加一行完整性警告
+  // （按用户既有要求不逐日列日期），总计因此可能偏低
+  const badDays = [...new Set(incompleteDays || [])];
+  if (badDays.length) {
+    lines.push("⚠️ 数据不完整：本期有 " + badDays.length + " 天只有部分累积，总计可能偏低");
+  }
   lines.push("");
   for (const s of sorted) {
     // 详细行节点名后带分组：节点名 [分组]；分组为空不加空括号；
@@ -664,6 +670,10 @@ function accumulateRangeForDay(dayStartMs) {
   return { startMs, endMs: dayStartMs + DAY_MS, partialFromMs: startMs > dayStartMs ? startMs : null };
 }
 
+// 某日最近一次补查时刻（内存）：发送前自检靠它避免与每小时 tick
+// 刚跑完的回填重复查指标；进程重启后清零，最多多查一次
+const lastDayCollectAttemptMs = {};
+
 // 计算某日并存入累积；已有完整记录则跳过（除非 force 覆盖）
 async function collectDay(dayStartMs, included, options) {
   const opts = options || {};
@@ -675,6 +685,7 @@ async function collectDay(dayStartMs, included, options) {
     return { day: dateKey(dayStartMs), skipped: true };
   }
   // 清零当天只查清零时刻之后那一段，存入累积也只存这一段
+  lastDayCollectAttemptMs[dateKey(dayStartMs)] = opts.nowMs != null ? opts.nowMs : Date.now();
   const stats = await fetchRangeStats(range.startMs, range.endMs, included);
   storeDay(dayStartMs, stats, opts.nowMs, { partialFromMs: range.partialFromMs });
   return { day: dateKey(dayStartMs), stats };
@@ -728,6 +739,27 @@ async function collectTodayPartial(config, nowMs) {
   return { day: dateKey(todayStart), partial: true };
 }
 
+// 把某日已存累积（完整日或每小时部分累积）逐节点取最大值并入 stats：
+// 三报统一的防丢兜底——指标被清后实时查变小/全零时，已攒下的累积不丢。
+// 只读 daily.json，不发任何查询。
+function mergeStoredDayInto(stats, dayStartMs, included) {
+  const record = (dailyStore().read() || {})[dateKey(dayStartMs)];
+  if (!record || !record.nodes || (record.startMs != null && record.startMs !== dayStartMs)) return stats;
+  if (!storedDayUsable(dayStartMs, record)) return stats;
+  const includedUuids = new Set((included || []).map((n) => n.uuid));
+  const byUuid = new Map(stats.map((x) => [x.uuid, x]));
+  for (const saved of Object.values(record.nodes)) {
+    if (includedUuids.size && !includedUuids.has(saved.uuid)) continue;
+    const cur = byUuid.get(saved.uuid);
+    if (!cur) continue;
+    cur.up = Math.max(cur.up || 0, saved.up || 0);
+    cur.down = Math.max(cur.down || 0, saved.down || 0);
+    cur.total = cur.up + cur.down;
+    cur.samples = Math.max(cur.samples || 0, saved.samples || 0);
+  }
+  return stats;
+}
+
 // 周报/月报取数：完整日优先累积日数据求和，缺失日期逐日查指标补并存入累积；
 // 今天未完，实时查截至当前时刻合并，不存入累积（避免把半天当完整日）。
 // 本周期内清过零的，从最近清零时刻起算：清零前完整日不查不补、也不标缺失，
@@ -752,22 +784,44 @@ async function statsForRange(range, included, config, nowMs) {
   let { stats, missingDays, incompleteDays } = aggregateStoredDays(
     dailyStore().read() || {}, completeRange, included, config,
   );
-  if (missingDays.length) {
-    for (const dayStart of missingDays) {
+  // 发送前自检（只在生成报告时跑，不进每分钟 tick）：缺失日 +
+  // 最近 BACKFILL_DAYS 天内不完整日（全零/只有部分累积）各补查一次，
+  // 指标还在就能补齐；每小时 tick 刚补查过的靠尝试时刻缓存跳过，
+  // 不重复查。更旧的不完整日指标已过期，补查无用，只在报告里标注。
+  const refillDays = new Set(missingDays);
+  for (const key of incompleteDays) {
+    const dayStart = Date.parse(key + "T00:00:00Z");
+    if (!Number.isFinite(dayStart)) continue;
+    if (dayStart < todayStart - BACKFILL_DAYS * DAY_MS) continue;
+    const lastAttempt = lastDayCollectAttemptMs[key];
+    if (lastAttempt != null && nowMs - lastAttempt < 65 * 60 * 1000) continue;
+    refillDays.add(dayStart);
+  }
+  if (refillDays.size) {
+    for (const dayStart of refillDays) {
       const dayRange = accumulateRangeForDay(dayStart);
       if (!dayRange) continue; // 整日在清零前：不回补
+      lastDayCollectAttemptMs[dateKey(dayStart)] = nowMs;
       const dayStats = await fetchRangeStats(dayRange.startMs, dayRange.endMs, included);
       storeDay(dayStart, dayStats, nowMs, { partialFromMs: dayRange.partialFromMs });
     }
     ({ stats, missingDays, incompleteDays } = aggregateStoredDays(
       dailyStore().read() || {}, completeRange, included, config,
     ));
+    // 补查后仍缺失的日子（指标已清且无累积）同样标注，不静默算 0
+    for (const dayStart of missingDays) {
+      const key = dateKey(dayStart);
+      if (!incompleteDays.includes(key)) incompleteDays.push(key);
+    }
   }
   incompleteDays.sort();
   if (range.endMs > todayStart && effectiveStartMs < range.endMs) {
     const partialRange = { startMs: Math.max(effectiveStartMs, todayStart), endMs: range.endMs };
     const series = await fetchSeries("daily", partialRange, included.map((n) => n.uuid));
     const partial = summarize(series, included, partialRange.startMs, partialRange.endMs);
+    // 今天指标若已被清/重启回滚，实时查只剩重启后那段甚至全零：
+    // 与每小时存的今日部分累积逐节点取最大值兜底（只读累积，不加查询）
+    mergeStoredDayInto(partial, todayStart, included);
     const byUuid = new Map(stats.map((x) => [x.uuid, x]));
     for (const item of partial) {
       let agg = byUuid.get(item.uuid);
@@ -852,22 +906,13 @@ async function runReport(kind, options) {
   let displayRange = range;
   if (kind === "daily") {
     stats = await fetchDayStats(range.startMs, included);
-    // 指标全无采样（面板指标被清/容器重启回滚）时，退用累积里的
-    // 昨日记录（完整日或每小时部分累积），不要发全零日报
-    if (!stats.some((s) => (s.samples || 0) > 0)) {
-      const record = (dailyStore().read() || {})[dateKey(range.startMs)];
-      if (record && record.nodes && recordTotal(record) > 0 &&
-          (record.startMs == null || record.startMs === range.startMs)) {
-        const includedUuids = new Set(included.map((n) => n.uuid));
-        const stored = Object.values(record.nodes)
-          .filter((n) => includedUuids.has(n.uuid))
-          .map((n) => ({ ...n }));
-        if (stored.length && statsTotal(stored) > 0) {
-          stats = stored;
-          console.log("[traffic-report] daily metrics empty, fallback to accumulated " +
-            dateKey(range.startMs) + (record.partial ? " (partial)" : ""));
-        }
-      }
+    // 与周/月报同一防丢算法：指标被清/重启回滚后实时查变小或全零时，
+    // 并入昨日已存累积（完整日或每小时部分累积）逐节点取最大值，
+    // 不发全零/偏小日报（只读累积，不加查询）
+    const beforeTotal = statsTotal(stats);
+    mergeStoredDayInto(stats, range.startMs, included);
+    if (statsTotal(stats) > beforeTotal) {
+      console.log("[traffic-report] daily metrics shrunk/empty, merged accumulated " + dateKey(range.startMs));
     }
     // 日报计算时把当日各节点流量存入累积，供周报/月报求和
     // （dryRun 预览同样存，数据本身有效；发送失败也不影响累积）。
@@ -1006,7 +1051,7 @@ if (typeof module !== "undefined" && module.exports) {
     DEFAULTS, parseList, filterNodes, exclusionSets, beijingParts, utcDayStartMs, utcParts, fmtUtc, periodRange,
     timeToMinutes, weekdayOf,
     dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, telegramHeader, splitMessage,
-    storeDay, aggregateStoredDays, collectDay, collectRecentDays, collectTodayPartial, statsForRange,
+    storeDay, aggregateStoredDays, collectDay, collectRecentDays, collectTodayPartial, statsForRange, mergeStoredDayInto,
     resetAccumulated, maybeResetFromConfig, resetCutoffMs, resetAtMs, getExclusions, setExclusions,
     runReport, tick, load, unload,
     _setServer(s) { server = s; },
