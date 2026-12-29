@@ -204,10 +204,10 @@ test("tick：北京时间到点才发，周一带周报", async () => {
   // 周一 09:00：日报 + 周报
   const results = await plugin.tick(MON_0900_BJ);
   assert.equal(results.length, 2);
-  assert.ok(results.every((r) => r.sent));
-  // 同日再 tick 不重复
+  // mock 采样不在周一周期内：全零按防丢规则延迟，不发空报告
+  assert.ok(results.every((r) => r.deferred));
   const again = await plugin.tick(MON_0900_BJ + 3600000);
-  assert.ok(again.every((r) => r.skipped));
+  assert.ok(again.every((r) => r.deferred));
 });
 
 test("system 失败回退 Telegram 直发（mock fetch）", async () => {
@@ -540,14 +540,14 @@ test("tick：日报/周报独立时间，旧整点迁移", async () => {
   assert.match(results[0].marker, /daily/);
   results = await plugin.tick(MON_0900_BJ + 3600000);
   assert.equal(results.length, 2);
-  assert.ok(results.some((r) => /weekly/.test(r.marker) && r.sent));
+  assert.ok(results.some((r) => /weekly/.test(r.marker) && r.deferred));
   // 更早的统一 sendHour=8 迁移到三项：08:00 即发日报+周报
   plugin._resetSent(); plugin._resetDaily();
   server = mockServer({ sendHour: 8 });
   plugin._setServer(server);
   results = await plugin.tick(Date.UTC(2026, 11, 28, 0, 0, 0)); // 周一 08:00 BJ
   assert.equal(results.length, 2);
-  assert.ok(results.every((r) => r.sent));
+  assert.ok(results.every((r) => r.deferred)); // mock 全零延迟
 });
 
 test("发送时间精确到分：日报 HH:MM、周报星期几、月报几号", async () => {
@@ -565,7 +565,7 @@ test("发送时间精确到分：日报 HH:MM、周报星期几、月报几号",
   assert.deepEqual(await plugin.tick(MON_0900_BJ + 4 * 60000), []);
   let results = await plugin.tick(MON_0900_BJ + 5 * 60000);
   assert.equal(results.length, 1);
-  assert.ok(results[0].sent);
+  assert.ok(results[0].deferred); // 到点触发（mock 全零延迟发送）
 
   // 周报周三 10:30：周一/周三 10:29 不发，周三 10:30 发本周
   plugin._resetSent(); plugin._resetDaily();
@@ -576,10 +576,9 @@ test("发送时间精确到分：日报 HH:MM、周报星期几、月报几号",
   results = await plugin.tick(wed1029 + 60000);
   assert.equal(results.length, 1);
   assert.match(results[0].marker, /weekly/);
-  assert.ok(results[0].sent);
-  // 周四补发检查：已发不重复
+  assert.ok(results[0].deferred); // 到点触发（mock 全零延迟发送）
   results = await plugin.tick(wed1029 + 24 * 3600000);
-  assert.ok(results.every((r) => r.skipped));
+  assert.ok(results.every((r) => r.deferred));
 
   // 月报 5 号 08:15：1 月 4 号不发，5 号 08:14 不发，08:15 发上月
   plugin._resetSent(); plugin._resetDaily();
@@ -592,7 +591,7 @@ test("发送时间精确到分：日报 HH:MM、周报星期几、月报几号",
   results = await plugin.tick(Date.UTC(2027, 0, 5, 0, 15, 0)); // 1-05 08:15 BJ
   assert.equal(results.length, 1);
   assert.match(results[0].marker, /monthly/);
-  assert.ok(results[0].sent);
+  assert.ok(results[0].deferred); // 到点触发（mock 全零延迟发送）
 
   // 月报 31 号遇到 2 月（28 天）：2-27 不发，2-28 09:00 按月末发
   plugin._resetSent(); plugin._resetDaily();
@@ -603,7 +602,7 @@ test("发送时间精确到分：日报 HH:MM、周报星期几、月报几号",
   assert.deepEqual(await plugin.tick(Date.UTC(2027, 1, 27, 1, 0, 0)), []); // 2-27 09:00 BJ
   results = await plugin.tick(Date.UTC(2027, 1, 28, 1, 0, 0)); // 2-28 09:00 BJ
   assert.equal(results.length, 1);
-  assert.ok(results[0].sent);
+  assert.ok(results[0].deferred); // 到点触发（mock 全零延迟发送）
 });
 
 test("手动发送 force 不写 sent 标记，定时照常发", async () => {
@@ -763,14 +762,14 @@ test("插件页适配深色主题（双套变量+跟随面板信号，背景不�
   assert.doesNotMatch(html, /background:transparent/);
   assert.match(html, /window\.parent\.document/);
   assert.match(html, /button\.danger\{background:#dc2626/);
-  assert.match(html, /v0\.4\.8/);
+  assert.match(html, /v0\.4\.9/);
 });
 
 test("插件页主题跟随：面板浅色不被 appearance_default/系统深色误导", () => {
   const fs = require("node:fs");
   const vm = require("node:vm");
   const html = fs.readFileSync(require("node:path").join(__dirname, "../pages/admin.html"), "utf8");
-  assert.match(html, /v0\.4\.8/);
+  assert.match(html, /v0\.4\.9/);
   const script = html.match(/<script>\n\/\* 跟随面板深\/浅[\s\S]*?<\/script>/)[0]
     .replace(/^<script>|<\/script>$/g, "");
 
@@ -825,4 +824,51 @@ test("插件页主题跟随：面板浅色不被 appearance_default/系统深色
   // 全无信号：跟系统
   assert.equal(run({ systemDark: true, radixClass: null, bodyBg: "rgba(0, 0, 0, 0)" }), "dark");
   assert.equal(run({ systemDark: false, radixClass: null, bodyBg: "rgba(0, 0, 0, 0)" }), "light");
+});
+
+test("防丢：空结果不覆盖已有累积；部分累积逐节点取最大值", () => {
+  plugin._resetDaily(); plugin._resetState();
+  const day = Date.UTC(2026, 11, 28);
+  plugin.storeDay(day, [{ uuid: "a", name: "a", group: "g", up: 10, down: 20, total: 30, samples: 100, complete: false }],
+    day + 3600000, { partialUntilMs: day + 3600000 });
+  // 指标被清后查到全零：不许冲掉
+  plugin.storeDay(day, [{ uuid: "a", name: "a", group: "g", up: 0, down: 0, total: 0, samples: 0, complete: false }], day + 7200000);
+  let rec = plugin._getDaily()["2026-12-28"];
+  assert.equal(rec.nodes.a.total, 30);
+  assert.equal(rec.partial, true);
+  // 重启后部分累积只有重启后那段（更小）：取最大值不冲小
+  plugin.storeDay(day, [{ uuid: "a", name: "a", group: "g", up: 1, down: 2, total: 3, samples: 10, complete: false }],
+    day + 10800000, { partialUntilMs: day + 10800000 });
+  rec = plugin._getDaily()["2026-12-28"];
+  assert.equal(rec.nodes.a.up, 10);
+  assert.equal(rec.nodes.a.down, 20);
+});
+
+test("防丢：日报指标全空时退用累积；无累积全零延迟不发不写防重", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  const emptyServer = {
+    async getConfig() { return {}; },
+    async call(method, params) {
+      if (method === "common:getNodes") return { a: { uuid: "a", name: "node-a", group: "aws" } };
+      if (method === "public:queryMetrics") return { series: params.entity_ids.flatMap((id) => [
+        { entity_id: id, metric_key: "net.total.up", points: [] },
+        { entity_id: id, metric_key: "net.total.down", points: [] },
+      ]) };
+      if (method === "admin:sendNotification") return { ok: true };
+      throw new Error("unexpected " + method);
+    },
+  };
+  plugin._setServer(emptyServer);
+  // 无累积：09:00 北京全零 -> 延迟，不发、不写防重
+  const deferred = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+  assert.equal(deferred.deferred, true);
+  assert.deepEqual(plugin._getSent(), {});
+  // 有昨日部分累积：退用累积发送
+  const yesterday = plugin.periodRange("daily", SUN_0900_BJ).startMs;
+  plugin.storeDay(yesterday, [{ uuid: "a", name: "node-a", group: "aws", up: GB, down: 2 * GB, total: 3 * GB, samples: 200, complete: false }],
+    yesterday + 3600000, { partialUntilMs: yesterday + 3600000 });
+  const sent = await plugin.runReport("daily", { nowMs: SUN_0900_BJ });
+  assert.equal(sent.sent, true);
+  assert.ok(sent.text.includes("3.00 GB"), sent.text);
+  assert.ok(!sent.text.includes("无数据"), sent.text);
 });
