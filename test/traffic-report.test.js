@@ -689,7 +689,7 @@ test("升级过渡防重：本周期已按旧北京时间口径发过，换 UTC 
   plugin._resetSent();
 });
 
-test("详细行节点名带分组：日报/周报/月报统一，空分组不加括号", () => {
+test("详细行带序号+分组：日报/周报/月报统一，序号按流量从大到小从1开始，空分组不加括号", () => {
   const range = { startMs: Date.UTC(2026, 11, 26), endMs: Date.UTC(2026, 11, 27) };
   const stats = [
     { uuid: "x", name: "小叮当-日本东京🐢-arm", group: "dan", up: GB, down: 2 * GB, total: 3 * GB, samples: 5 },
@@ -698,8 +698,9 @@ test("详细行节点名带分组：日报/周报/月报统一，空分组不加
   ];
   for (const kind of ["daily", "weekly", "monthly"]) {
     const text = plugin.buildReport(kind, range, stats, 0, [], null);
-    assert.match(text, /小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
-    assert.match(text, /无分组节点：↑ 1\.00 GB/);
+    assert.match(text, /1\. 小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
+    assert.match(text, /2\. 无分组节点：↑ 1\.00 GB/);
+    assert.match(text, /3\. 空格分组节点：/);
     assert.doesNotMatch(text, /\[\s*\]/); // 不出现空括号
   }
 });
@@ -714,20 +715,20 @@ test("详细行显示分组开关：开/缺省带 [分组]，关只显示节点�
     // 开
     assert.match(
       plugin.buildReport(kind, range, stats, 0, [], null, true),
-      /小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/,
+      /1\. 小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/,
     );
     // 缺省（老配置无此字段，未传）按开
     assert.match(
       plugin.buildReport(kind, range, stats, 0, [], null),
-      /小叮当-日本东京🐢-arm \[dan\]：/,
+      /1\. 小叮当-日本东京🐢-arm \[dan\]：/,
     );
     assert.match(
       plugin.buildReport(kind, range, stats, 0, [], null, undefined),
-      /小叮当-日本东京🐢-arm \[dan\]：/,
+      /1\. 小叮当-日本东京🐢-arm \[dan\]：/,
     );
-    // 关：与 v0.4.4 格式一致，只显示节点名
+    // 关：只显示节点名，序号保留
     const off = plugin.buildReport(kind, range, stats, 0, [], null, false);
-    assert.match(off, /小叮当-日本东京🐢-arm：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
+    assert.match(off, /1\. 小叮当-日本东京🐢-arm：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
     assert.doesNotMatch(off, /\[dan\]/);
   }
 });
@@ -749,8 +750,8 @@ test("周/月聚合分组以最新节点列表为准，已删除节点用累积�
     all, { startMs: dayStart, endMs: dayStart + 24 * 3600 * 1000 }, included, {},
   );
   const text = plugin.buildReport("weekly", { startMs: dayStart, endMs: dayStart + 24 * 3600 * 1000 }, stats, 0, [], null);
-  assert.match(text, /node-b \[dan\]：/);
-  assert.match(text, /gone-node \[oracle\]：/);
+  assert.match(text, /1\. node-b \[dan\]：/);
+  assert.match(text, /2\. gone-node \[oracle\]：/);
 });
 
 test("插件页适配深色主题（双套变量+跟随面板信号，背景不透明）", () => {
@@ -762,14 +763,14 @@ test("插件页适配深色主题（双套变量+跟随面板信号，背景不�
   assert.doesNotMatch(html, /background:transparent/);
   assert.match(html, /window\.parent\.document/);
   assert.match(html, /button\.danger\{background:#dc2626/);
-  assert.match(html, /v0\.4\.12/);
+  assert.match(html, /v0\.4.13/);
 });
 
 test("插件页主题跟随：面板浅色不被 appearance_default/系统深色误导", () => {
   const fs = require("node:fs");
   const vm = require("node:vm");
   const html = fs.readFileSync(require("node:path").join(__dirname, "../pages/admin.html"), "utf8");
-  assert.match(html, /v0\.4\.12/);
+  assert.match(html, /v0\.4.13/);
   const script = html.match(/<script>\n\/\* 跟随面板深\/浅[\s\S]*?<\/script>/)[0]
     .replace(/^<script>|<\/script>$/g, "");
 

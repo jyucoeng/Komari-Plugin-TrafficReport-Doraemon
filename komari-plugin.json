@@ -111,7 +111,7 @@
         "default": true,
         "help": {
           "en": "Show [group] after node name in daily/weekly/monthly detail lines. On: 小叮当-日本东京🐢 [group name]: ↑ …; Off: 小叮当-日本东京🐢: ↑ …. Default: on.",
-          "zh_CN": "日报/周报/月报详细行是否在节点名后加 [分组]。开：小叮当-日本东京🐢 [分组名字]：↑ …；关：小叮当-日本东京🐢：↑ …。默认：开。"
+          "zh_CN": "日报/周报/月报详细行是否在节点名后加 [分组]。开：1. 小叮当-日本东京🐢 [分组名字]：↑ …；关：1. 小叮当-日本东京🐢：↑ …。默认：开。"
         },
         "key": "showGroupInDetail",
         "name": {
@@ -199,5 +199,5 @@
     "timeout": 120
   },
   "short": "traffic-report-doraemon",
-  "version": "0.4.12"
+  "version": "0.4.13"
 }

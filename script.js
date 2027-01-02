@@ -293,16 +293,16 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   // incompleteDays 参数保留供调用方统计/补查用，不再进报告文本。
   void incompleteDays;
   lines.push("");
-  for (const s of sorted) {
-    // 详细行节点名后带分组：节点名 [分组]；分组为空不加空括号；
-    // 配置关掉时只显示节点名（与 v0.4.4 格式一致）
+  sorted.forEach((s, i) => {
+    // 详细行带序号：1. 节点名 [分组]：↑ …，序号按流量从大到小排序后的顺序从 1 开始；
+    // 节点名后带分组，分组为空不加空括号；配置关掉时只显示节点名
     const group = String(s.group == null ? "" : s.group).trim();
     const displayName = showGroup && group ? s.name + " [" + group + "]" : s.name;
     lines.push(
-      displayName + "：↑ " + formatBytes(s.up) + " ↓ " + formatBytes(s.down) + " = " + formatBytes(s.total) +
+      (i + 1) + ". " + displayName + "：↑ " + formatBytes(s.up) + " ↓ " + formatBytes(s.down) + " = " + formatBytes(s.total) +
         (s.samples === 0 ? "（无数据）" : ""),
     );
-  }
+  });
   return lines.join("\n");
 }
 
