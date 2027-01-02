@@ -276,6 +276,14 @@ const KIND_LABEL = { daily: "日报", weekly: "周报", monthly: "月报" };
 // resetAtMsValue：最近一次清零时刻；清零过才在报告里显示一行清零时间，没清零不显示
 // showGroupValue：详细行是否在节点名后加 [分组]（配置 showGroupInDetail）；
 // 缺省/未传按开处理，只有明确为 false（或字符串 "false"）才关
+// 序号用带圈数字：1-20 ①-⑳、21-35 ㉑-㉟、36-50 ㊱-㊿；超过 50 回退普通数字加句点（如 51.）
+function circledNumber(n) {
+  if (n >= 1 && n <= 20) return String.fromCodePoint(0x2460 + n - 1);
+  if (n >= 21 && n <= 35) return String.fromCodePoint(0x3251 + n - 21);
+  if (n >= 36 && n <= 50) return String.fromCodePoint(0x32b1 + n - 36);
+  return n + ".";
+}
+
 function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMsValue, showGroupValue) {
   const showGroup = showGroupValue !== false && showGroupValue !== "false";
   const sorted = [...stats].sort((a, b) => b.total - a.total);
@@ -294,12 +302,12 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   void incompleteDays;
   lines.push("");
   sorted.forEach((s, i) => {
-    // 详细行带序号：1. 节点名 [分组]：↑ …，序号按流量从大到小排序后的顺序从 1 开始；
+    // 详细行带带圈序号：① 节点名 [分组]：↑ …，序号按流量从大到小排序后的顺序从 ① 开始；
     // 节点名后带分组，分组为空不加空括号；配置关掉时只显示节点名
     const group = String(s.group == null ? "" : s.group).trim();
     const displayName = showGroup && group ? s.name + " [" + group + "]" : s.name;
     lines.push(
-      (i + 1) + ". " + displayName + "：↑ " + formatBytes(s.up) + " ↓ " + formatBytes(s.down) + " = " + formatBytes(s.total) +
+      circledNumber(i + 1) + " " + displayName + "：↑ " + formatBytes(s.up) + " ↓ " + formatBytes(s.down) + " = " + formatBytes(s.total) +
         (s.samples === 0 ? "（无数据）" : ""),
     );
   });
@@ -1089,7 +1097,7 @@ if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     DEFAULTS, parseList, filterNodes, exclusionSets, beijingParts, utcDayStartMs, utcParts, fmtUtc, periodRange,
     timeToMinutes, weekdayOf,
-    dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, telegramHeader, splitMessage,
+    dateKey, eachDayStart, counterDelta, summarize, formatBytes, buildReport, circledNumber, telegramHeader, splitMessage,
     storeDay, aggregateStoredDays, collectDay, collectRecentDays, collectTodayPartial, statsForRange, mergeStoredDayInto,
     resetAccumulated, maybeResetFromConfig, resetCutoffMs, resetAtMs, getExclusions, setExclusions,
     runReport, tick, load, unload,

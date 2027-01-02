@@ -689,7 +689,7 @@ test("升级过渡防重：本周期已按旧北京时间口径发过，换 UTC 
   plugin._resetSent();
 });
 
-test("详细行带序号+分组：日报/周报/月报统一，序号按流量从大到小从1开始，空分组不加括号", () => {
+test("详细行带序号+分组：日报/周报/月报统一，带圈序号按流量从大到小从①开始，空分组不加括号", () => {
   const range = { startMs: Date.UTC(2026, 11, 26), endMs: Date.UTC(2026, 11, 27) };
   const stats = [
     { uuid: "x", name: "小叮当-日本东京🐢-arm", group: "dan", up: GB, down: 2 * GB, total: 3 * GB, samples: 5 },
@@ -698,10 +698,17 @@ test("详细行带序号+分组：日报/周报/月报统一，序号按流量�
   ];
   for (const kind of ["daily", "weekly", "monthly"]) {
     const text = plugin.buildReport(kind, range, stats, 0, [], null);
-    assert.match(text, /1\. 小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
-    assert.match(text, /2\. 无分组节点：↑ 1\.00 GB/);
-    assert.match(text, /3\. 空格分组节点：/);
+    assert.match(text, /① 小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
+    assert.match(text, /② 无分组节点：↑ 1\.00 GB/);
+    assert.match(text, /③ 空格分组节点：/);
     assert.doesNotMatch(text, /\[\s*\]/); // 不出现空括号
+    // 带圈序号边界：20=⑳、21=㉑、35=㉟、36=㊱、50=㊿、51 回退普通数字
+    assert.equal(plugin.circledNumber(20), "⑳");
+    assert.equal(plugin.circledNumber(21), "㉑");
+    assert.equal(plugin.circledNumber(35), "㉟");
+    assert.equal(plugin.circledNumber(36), "㊱");
+    assert.equal(plugin.circledNumber(50), "㊿");
+    assert.equal(plugin.circledNumber(51), "51.");
   }
 });
 
@@ -715,20 +722,20 @@ test("详细行显示分组开关：开/缺省带 [分组]，关只显示节点�
     // 开
     assert.match(
       plugin.buildReport(kind, range, stats, 0, [], null, true),
-      /1\. 小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/,
+      /① 小叮当-日本东京🐢-arm \[dan\]：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/,
     );
     // 缺省（老配置无此字段，未传）按开
     assert.match(
       plugin.buildReport(kind, range, stats, 0, [], null),
-      /1\. 小叮当-日本东京🐢-arm \[dan\]：/,
+      /① 小叮当-日本东京🐢-arm \[dan\]：/,
     );
     assert.match(
       plugin.buildReport(kind, range, stats, 0, [], null, undefined),
-      /1\. 小叮当-日本东京🐢-arm \[dan\]：/,
+      /① 小叮当-日本东京🐢-arm \[dan\]：/,
     );
     // 关：只显示节点名，序号保留
     const off = plugin.buildReport(kind, range, stats, 0, [], null, false);
-    assert.match(off, /1\. 小叮当-日本东京🐢-arm：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
+    assert.match(off, /① 小叮当-日本东京🐢-arm：↑ 1\.00 GB ↓ 2\.00 GB = 3\.00 GB/);
     assert.doesNotMatch(off, /\[dan\]/);
   }
 });
@@ -750,8 +757,8 @@ test("周/月聚合分组以最新节点列表为准，已删除节点用累积�
     all, { startMs: dayStart, endMs: dayStart + 24 * 3600 * 1000 }, included, {},
   );
   const text = plugin.buildReport("weekly", { startMs: dayStart, endMs: dayStart + 24 * 3600 * 1000 }, stats, 0, [], null);
-  assert.match(text, /1\. node-b \[dan\]：/);
-  assert.match(text, /2\. gone-node \[oracle\]：/);
+  assert.match(text, /① node-b \[dan\]：/);
+  assert.match(text, /② gone-node \[oracle\]：/);
 });
 
 test("插件页适配深色主题（双套变量+跟随面板信号，背景不透明）", () => {
