@@ -617,19 +617,43 @@ test("手动发送 force 不写 sent 标记，定时照常发", async () => {
   assert.equal(r2.skipped, true);
 });
 
-test("TG 报告清零时间行：没清零不显示，清零后日报/周报/月报都显示", async () => {
+test("TG 报告清零时间行：只在清零时刻落在报告范围内显示", async () => {
   plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
   plugin._setServer(mockServer({}));
   for (const kind of ["daily", "weekly", "monthly"]) {
     const r = await plugin.runReport(kind, { nowMs: SUN_0900_BJ, dryRun: true });
     assert.doesNotMatch(r.text, /清零时间/);
   }
-  plugin.resetAccumulated(SUN_0900_BJ); // UTC 2026-12-27 01:00（北京时间 09:00）清零
-  for (const kind of ["daily", "weekly", "monthly"]) {
-    const r = await plugin.runReport(kind, { nowMs: SUN_0900_BJ, dryRun: true });
+  // UTC 2026-12-27 01:00 清零：日报范围是昨天（12-26）不含清零时刻，不显示；
+  // 周报（本周）/月报（本月）范围内含清零时刻，显示
+  plugin.resetAccumulated(SUN_0900_BJ);
+  const daily = await plugin.runReport("daily", { nowMs: SUN_0900_BJ, dryRun: true });
+  assert.doesNotMatch(daily.text, /清零时间/);
+  for (const kind of ["weekly", "monthly"]) {
+    // 周/月报范围终点是当前时刻，清零后 1 小时发，清零时刻落在范围内
+    const r = await plugin.runReport(kind, { nowMs: SUN_0900_BJ + 60 * 60 * 1000, dryRun: true });
     assert.match(r.text, /清零时间：2026-12-27 01:00（UTC）/);
   }
   plugin._resetState(); plugin._resetDaily();
+});
+
+test("清零时间行范围判定：半开区间，起点在内、终点不在内", () => {
+  const stats = [{ uuid: "a", name: "node-a", group: "g", up: GB, down: GB, total: 2 * GB, samples: 5 }];
+  // 日报 2027-01-01，清零 2026-12-26 在范围前：不显示（用户实报的例子）
+  const dailyRange = { startMs: Date.UTC(2027, 0, 1), endMs: Date.UTC(2027, 0, 2) };
+  assert.doesNotMatch(plugin.buildReport("daily", dailyRange, stats, 0, null, Date.UTC(2026, 11, 26, 15, 20)), /清零时间/);
+  // 清零在昨天内：显示
+  assert.match(plugin.buildReport("daily", dailyRange, stats, 0, null, Date.UTC(2027, 0, 1, 12)), /清零时间：2027-01-01 12:00（UTC）/);
+  // 边界：恰在起点显示，恰在终点不显示
+  assert.match(plugin.buildReport("daily", dailyRange, stats, 0, null, dailyRange.startMs), /清零时间/);
+  assert.doesNotMatch(plugin.buildReport("daily", dailyRange, stats, 0, null, dailyRange.endMs), /清零时间/);
+  // 周报本周内显示、上周不显示；月报本月内显示、上月不显示
+  const weekRange = { startMs: Date.UTC(2026, 11, 28), endMs: Date.UTC(2027, 0, 2) };
+  assert.match(plugin.buildReport("weekly", weekRange, stats, 0, null, Date.UTC(2026, 11, 30)), /清零时间/);
+  assert.doesNotMatch(plugin.buildReport("weekly", weekRange, stats, 0, null, Date.UTC(2026, 11, 26, 15, 20)), /清零时间/);
+  const monthRange = { startMs: Date.UTC(2027, 0, 1), endMs: Date.UTC(2027, 0, 2) };
+  assert.match(plugin.buildReport("monthly", monthRange, stats, 0, null, Date.UTC(2027, 0, 1, 6)), /清零时间/);
+  assert.doesNotMatch(plugin.buildReport("monthly", monthRange, stats, 0, null, Date.UTC(2026, 11, 26, 15, 20)), /清零时间/);
 });
 
 test("直发 TG 拼表头：周报/月报状态对应，system 不拼", async () => {
@@ -770,14 +794,14 @@ test("插件页适配深色主题（双套变量+跟随面板信号，背景不�
   assert.doesNotMatch(html, /background:transparent/);
   assert.match(html, /window\.parent\.document/);
   assert.match(html, /button\.danger\{background:#dc2626/);
-  assert.match(html, /v0\.4.13/);
+  assert.match(html, /v0\.4.14/);
 });
 
 test("插件页主题跟随：面板浅色不被 appearance_default/系统深色误导", () => {
   const fs = require("node:fs");
   const vm = require("node:vm");
   const html = fs.readFileSync(require("node:path").join(__dirname, "../pages/admin.html"), "utf8");
-  assert.match(html, /v0\.4.13/);
+  assert.match(html, /v0\.4.14/);
   const script = html.match(/<script>\n\/\* 跟随面板深\/浅[\s\S]*?<\/script>/)[0]
     .replace(/^<script>|<\/script>$/g, "");
 

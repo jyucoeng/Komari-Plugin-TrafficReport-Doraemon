@@ -273,7 +273,10 @@ function formatBytes(bytes) {
 
 const KIND_LABEL = { daily: "日报", weekly: "周报", monthly: "月报" };
 
-// resetAtMsValue：最近一次清零时刻；清零过才在报告里显示一行清零时间，没清零不显示
+// resetAtMsValue：最近一次清零时刻；只在清零时刻落在报告时间范围内才显示一行清零时间
+// （日报=昨天 UTC 日内、周报=本周内、月报=本月 1 号到现在内；范围外不显示。
+// 半开区间：恰在范围起点算在内、恰在终点算不在内。周/月报 displayRange 从清零时刻
+// 起算时起点即清零时刻，落在范围内，照常显示）
 // showGroupValue：详细行是否在节点名后加 [分组]（配置 showGroupInDetail）；
 // 缺省/未传按开处理，只有明确为 false（或字符串 "false"）才关
 // 序号用带圈数字：1-20 ①-⑳、21-35 ㉑-㉟、36-50 ㊱-㊿；超过 50 回退普通数字加句点（如 51.）
@@ -294,7 +297,8 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
     "总计 ↑ " + formatBytes(sumUp) + " ↓ " + formatBytes(sumDown) + " = " + formatBytes(sumUp + sumDown) +
       "（" + sorted.length + " 台" + (skippedCount ? "，已排除 " + skippedCount + " 台" : "") + "）",
   ];
-  if (resetAtMsValue != null && Number.isFinite(resetAtMsValue)) {
+  if (resetAtMsValue != null && Number.isFinite(resetAtMsValue) &&
+      resetAtMsValue >= range.startMs && resetAtMsValue < range.endMs) {
     lines.push("清零时间：" + fmtUtc(resetAtMsValue) + "（UTC）");
   }
   // 报告不带数据不完整警告行（用户要求三报都不带）。
