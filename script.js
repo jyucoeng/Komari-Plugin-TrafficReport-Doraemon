@@ -289,21 +289,9 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   if (resetAtMsValue != null && Number.isFinite(resetAtMsValue)) {
     lines.push("清零时间：" + fmtUtc(resetAtMsValue) + "（UTC）");
   }
-  // 指标不完整不静默算 0：加一行完整性警告（按既有要求不逐日列日期）。
-  // incompleteDays 旧版为日期数组；新版为 { days, nodeCount }，
-  // nodeCount 是本期指标不完整的节点数（去重），日报按台数说清。
-  const badDays = [...new Set(Array.isArray(incompleteDays) ? incompleteDays : ((incompleteDays && incompleteDays.days) || []))];
-  const badNodes = (!Array.isArray(incompleteDays) && incompleteDays && Number.isFinite(incompleteDays.nodeCount))
-    ? incompleteDays.nodeCount : null;
-  if (badNodes != null && badNodes > 0) {
-    if (kind === "daily") {
-      lines.push("⚠️ 数据不完整：" + sorted.length + " 台中有 " + badNodes + " 台指标不完整，总计可能偏低");
-    } else {
-      lines.push("⚠️ 数据不完整：本期有 " + Math.max(badDays.length, 1) + " 天数据不完整，涉及 " + badNodes + " 台，总计可能偏低");
-    }
-  } else if (badDays.length) {
-    lines.push("⚠️ 数据不完整：本期有 " + badDays.length + " 天数据不完整，总计可能偏低");
-  }
+  // 报告不带数据不完整警告行（用户要求三报都不带）。
+  // incompleteDays 参数保留供调用方统计/补查用，不再进报告文本。
+  void incompleteDays;
   lines.push("");
   for (const s of sorted) {
     // 详细行节点名后带分组：节点名 [分组]；分组为空不加空括号；
@@ -974,8 +962,7 @@ async function runReport(kind, options) {
     } else if (dayRange) {
       storeDay(range.startMs, stats, nowMs);
     }
-    // 按不完整台数判定：任一台指标不完整（含无采样）就警告并写明台数，
-    // 不再是全台都不完整才警告
+    // 统计不完整台数（含无采样）供内部判定/补查；报告文本不带警告行
     const badNodes = stats.filter((s) => !s.complete).length;
     if (badNodes > 0) incomplete = { days: [dateKey(range.startMs)], nodeCount: badNodes };
   } else {

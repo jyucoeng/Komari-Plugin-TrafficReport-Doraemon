@@ -762,14 +762,14 @@ test("插件页适配深色主题（双套变量+跟随面板信号，背景不�
   assert.doesNotMatch(html, /background:transparent/);
   assert.match(html, /window\.parent\.document/);
   assert.match(html, /button\.danger\{background:#dc2626/);
-  assert.match(html, /v0\.4\.10/);
+  assert.match(html, /v0\.4\.12/);
 });
 
 test("插件页主题跟随：面板浅色不被 appearance_default/系统深色误导", () => {
   const fs = require("node:fs");
   const vm = require("node:vm");
   const html = fs.readFileSync(require("node:path").join(__dirname, "../pages/admin.html"), "utf8");
-  assert.match(html, /v0\.4\.10/);
+  assert.match(html, /v0\.4\.12/);
   const script = html.match(/<script>\n\/\* 跟随面板深\/浅[\s\S]*?<\/script>/)[0]
     .replace(/^<script>|<\/script>$/g, "");
 
@@ -873,24 +873,23 @@ test("防丢：日报指标全空时退用累积；无累积全零延迟不发�
   assert.ok(!sent.text.includes("无数据"), sent.text);
 });
 
-test("防丢三报统一：数据不完整加警告行（不逐日列日期）", () => {
+test("三报都不带数据不完整警告行（统计保留，只是不进报告文本）", () => {
   const range = { startMs: Date.UTC(2026, 11, 21), endMs: Date.UTC(2026, 11, 28) };
   const stats = [{ uuid: "a", name: "node-a", group: "g", up: GB, down: GB, total: 2 * GB, samples: 5 }];
-  // 日报按台数说清，不说「本期有 1 天只有部分累积」
-  const daily = plugin.buildReport("daily", range, stats, 0, { days: ["2026-12-28"], nodeCount: 1 }, null);
-  assert.match(daily, /⚠️ 数据不完整：1 台中有 1 台指标不完整，总计可能偏低/);
-  assert.doesNotMatch(daily, /部分累积/);
-  // 周/月报按天数+涉及台数，不逐日列日期
-  for (const kind of ["weekly", "monthly"]) {
-    const text = plugin.buildReport(kind, range, stats, 0, { days: ["2026-12-27", "2026-12-28"], nodeCount: 1 }, null);
-    assert.match(text, /⚠️ 数据不完整：本期有 2 天数据不完整，涉及 1 台，总计可能偏低/);
-    assert.doesNotMatch(text, /2026-12-28（/);
-    assert.doesNotMatch(text, /部分累积/);
+  // 即使传入不完整统计（新版对象/旧版日期数组），三报都不输出警告行
+  for (const kind of ["daily", "weekly", "monthly"]) {
+    assert.doesNotMatch(
+      plugin.buildReport(kind, range, stats, 0, { days: ["2026-12-27", "2026-12-28"], nodeCount: 1 }, null),
+      /数据不完整|总计可能偏低/,
+    );
+    assert.doesNotMatch(
+      plugin.buildReport(kind, range, stats, 0, ["2026-12-28"], null),
+      /数据不完整|总计可能偏低/,
+    );
   }
-  assert.doesNotMatch(plugin.buildReport("weekly", range, stats, 0, { days: [], nodeCount: 0 }, null), /数据不完整/);
 });
 
-test("警告判定按台数：1 台完整 29 台不完整也要警告（含无采样）", async () => {
+test("不完整统计按台数：1 台完整 29 台不完整（含无采样），日报不带警告行", async () => {
   plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
   const yesterday = plugin.periodRange("daily", SUN_0900_BJ).startMs;
   const nodes = {};
@@ -916,14 +915,14 @@ test("警告判定按台数：1 台完整 29 台不完整也要警告（含无�
   };
   plugin._setServer(server);
   const r = await plugin.runReport("daily", { nowMs: SUN_0900_BJ, force: true, dryRun: true });
-  assert.match(r.text, /⚠️ 数据不完整：30 台中有 29 台指标不完整，总计可能偏低/);
+  assert.doesNotMatch(r.text, /数据不完整|总计可能偏低/);
 });
 
 test("累积完整兜底不误报：完整累积恢复标记，部分累积不恢复", () => {
   plugin._resetDaily(); plugin._resetState();
   const day = Date.UTC(2026, 11, 26);
   const included = [{ uuid: "a", name: "node-a", group: "g" }];
-  // 完整日累积 + 实时指标被清（不完整）：合并后恢复完整，不警告
+  // 完整日累积 + 实时指标被清（不完整）：合并后恢复完整标记
   plugin.storeDay(day, [{ uuid: "a", name: "node-a", group: "g", up: GB, down: 2 * GB, total: 3 * GB, samples: 200, complete: true }], day + 86400000);
   const stats = [{ uuid: "a", name: "node-a", group: "g", up: 0, down: 0, total: 0, samples: 0, complete: false }];
   plugin.mergeStoredDayInto(stats, day, included);
