@@ -289,11 +289,20 @@ function buildReport(kind, range, stats, skippedCount, incompleteDays, resetAtMs
   if (resetAtMsValue != null && Number.isFinite(resetAtMsValue)) {
     lines.push("清零时间：" + fmtUtc(resetAtMsValue) + "（UTC）");
   }
-  // 缺天/全零天/只有部分累积的天不静默算 0：加一行完整性警告
-  // （按用户既有要求不逐日列日期），总计因此可能偏低
-  const badDays = [...new Set(incompleteDays || [])];
-  if (badDays.length) {
-    lines.push("⚠️ 数据不完整：本期有 " + badDays.length + " 天只有部分累积，总计可能偏低");
+  // 指标不完整不静默算 0：加一行完整性警告（按既有要求不逐日列日期）。
+  // incompleteDays 旧版为日期数组；新版为 { days, nodeCount }，
+  // nodeCount 是本期指标不完整的节点数（去重），日报按台数说清。
+  const badDays = [...new Set(Array.isArray(incompleteDays) ? incompleteDays : ((incompleteDays && incompleteDays.days) || []))];
+  const badNodes = (!Array.isArray(incompleteDays) && incompleteDays && Number.isFinite(incompleteDays.nodeCount))
+    ? incompleteDays.nodeCount : null;
+  if (badNodes != null && badNodes > 0) {
+    if (kind === "daily") {
+      lines.push("⚠️ 数据不完整：" + sorted.length + " 台中有 " + badNodes + " 台指标不完整，总计可能偏低");
+    } else {
+      lines.push("⚠️ 数据不完整：本期有 " + Math.max(badDays.length, 1) + " 天数据不完整，涉及 " + badNodes + " 台，总计可能偏低");
+    }
+  } else if (badDays.length) {
+    lines.push("⚠️ 数据不完整：本期有 " + badDays.length + " 天数据不完整，总计可能偏低");
   }
   lines.push("");
   for (const s of sorted) {
@@ -549,6 +558,7 @@ function aggregateStoredDays(all, range, included, config) {
   }
   const missingDays = [];
   const incompleteDays = [];
+  const incompleteNodeUuids = new Set();
   // 判定「具体节点使所属分组失效」需要全部节点作依据，不能逐个 saved
   // 单独过滤（单看没勾的同组节点会误判分组仍生效）。用当前节点 +
   // 周期内全部累积记录作依据算一次生效分组。
@@ -566,9 +576,17 @@ function aggregateStoredDays(all, range, included, config) {
     // 旧版北京时间日累积 startMs 对不上 UTC 日：当缺失，补查后覆盖
     if (!record || !record.nodes || (record.startMs != null && record.startMs !== dayStart)) {
       missingDays.push(dayStart);
+      // 整日缺失：当前每台都算不完整，不静默算 0
+      for (const node of included) {
+        incompleteNodeUuids.add(node.uuid);
+        const agg = byUuid.get(node.uuid);
+        if (agg) agg.complete = false;
+      }
       continue;
     }
-    let dayComplete = false;
+    // 当天完整 = 计入的每台都完整；任一台不完整/缺记录都算不完整
+    let dayComplete = true;
+    const seenUuids = new Set();
     for (const saved of Object.values(record.nodes)) {
       // 按当前排除规则过滤（生效分组 / 具体勾选节点）
       const savedGroup = String(saved.group == null ? "" : saved.group).trim().toLowerCase();
@@ -584,12 +602,26 @@ function aggregateStoredDays(all, range, included, config) {
       agg.down += saved.down || 0;
       agg.total += saved.total != null ? saved.total : (saved.up || 0) + (saved.down || 0);
       agg.samples += saved.samples || 0;
-      if (saved.complete) dayComplete = true;
-      else agg.complete = false;
+      seenUuids.add(saved.uuid);
+      if (!saved.complete) {
+        // 无采样也算不完整：应有数据却没有，总计可能偏低
+        dayComplete = false;
+        agg.complete = false;
+        incompleteNodeUuids.add(saved.uuid);
+      }
+    }
+    // 当前节点当天没有累积记录（离线/新加/指标被清）：同样算不完整
+    for (const node of included) {
+      if (!seenUuids.has(node.uuid)) {
+        dayComplete = false;
+        incompleteNodeUuids.add(node.uuid);
+        const agg = byUuid.get(node.uuid);
+        if (agg) agg.complete = false;
+      }
     }
     if (!dayComplete) incompleteDays.push(key);
   }
-  return { stats: [...byUuid.values()], missingDays, incompleteDays };
+  return { stats: [...byUuid.values()], missingDays, incompleteDays, incompleteNodeUuids: [...incompleteNodeUuids] };
 }
 
 // ---------- 取数与发送 ----------
@@ -756,6 +788,10 @@ function mergeStoredDayInto(stats, dayStartMs, included) {
     cur.down = Math.max(cur.down || 0, saved.down || 0);
     cur.total = cur.up + cur.down;
     cur.samples = Math.max(cur.samples || 0, saved.samples || 0);
+    // 累积是完整日记录（非部分累积、非清零后片段）时，合并结果
+    // 至少有完整日的量，恢复完整标记，避免指标被清后误报不完整；
+    // 部分累积只兜底数值，不恢复标记
+    if (saved.complete && !record.partial && record.partialFromMs == null) cur.complete = true;
   }
   return stats;
 }
@@ -781,7 +817,7 @@ async function statsForRange(range, included, config, nowMs) {
     }
   }
   const completeRange = { startMs: effectiveStartMs, endMs: Math.min(range.endMs, todayStart) };
-  let { stats, missingDays, incompleteDays } = aggregateStoredDays(
+  let { stats, missingDays, incompleteDays, incompleteNodeUuids } = aggregateStoredDays(
     dailyStore().read() || {}, completeRange, included, config,
   );
   // 发送前自检（只在生成报告时跑，不进每分钟 tick）：缺失日 +
@@ -805,7 +841,7 @@ async function statsForRange(range, included, config, nowMs) {
       const dayStats = await fetchRangeStats(dayRange.startMs, dayRange.endMs, included);
       storeDay(dayStart, dayStats, nowMs, { partialFromMs: dayRange.partialFromMs });
     }
-    ({ stats, missingDays, incompleteDays } = aggregateStoredDays(
+    ({ stats, missingDays, incompleteDays, incompleteNodeUuids } = aggregateStoredDays(
       dailyStore().read() || {}, completeRange, included, config,
     ));
     // 补查后仍缺失的日子（指标已清且无累积）同样标注，不静默算 0
@@ -815,6 +851,7 @@ async function statsForRange(range, included, config, nowMs) {
     }
   }
   incompleteDays.sort();
+  const incompleteUuidSet = new Set(incompleteNodeUuids || []);
   if (range.endMs > todayStart && effectiveStartMs < range.endMs) {
     const partialRange = { startMs: Math.max(effectiveStartMs, todayStart), endMs: range.endMs };
     const series = await fetchSeries("daily", partialRange, included.map((n) => n.uuid));
@@ -827,9 +864,21 @@ async function statsForRange(range, included, config, nowMs) {
       let agg = byUuid.get(item.uuid);
       if (!agg) { agg = { ...item, up: 0, down: 0, total: 0, samples: 0 }; byUuid.set(item.uuid, agg); stats.push(agg); }
       agg.up += item.up; agg.down += item.down; agg.total += item.total; agg.samples += item.samples;
+      if (!item.complete) {
+        // 今日指标不完整（无基线/首采样太晚/无采样）同样计数警告
+        agg.complete = false;
+        incompleteUuidSet.add(item.uuid);
+        const key = dateKey(todayStart);
+        if (!incompleteDays.includes(key)) incompleteDays.push(key);
+      }
     }
   }
-  return { stats, incompleteDays, effectiveRange };
+  return {
+    stats,
+    incompleteDays,
+    incomplete: { days: incompleteDays, nodeCount: incompleteUuidSet.size },
+    effectiveRange,
+  };
 }
 
 async function sendViaSystem(text, kind) {
@@ -902,7 +951,7 @@ async function runReport(kind, options) {
   const nodes = await fetchNodes();
   const { included, skipped } = filterNodes(nodes, config);
   let stats;
-  let incompleteDays = [];
+  let incomplete = { days: [], nodeCount: 0 };
   let displayRange = range;
   if (kind === "daily") {
     stats = await fetchDayStats(range.startMs, included);
@@ -925,12 +974,15 @@ async function runReport(kind, options) {
     } else if (dayRange) {
       storeDay(range.startMs, stats, nowMs);
     }
-    if (!stats.some((s) => s.complete)) incompleteDays = [dateKey(range.startMs)];
+    // 按不完整台数判定：任一台指标不完整（含无采样）就警告并写明台数，
+    // 不再是全台都不完整才警告
+    const badNodes = stats.filter((s) => !s.complete).length;
+    if (badNodes > 0) incomplete = { days: [dateKey(range.startMs)], nodeCount: badNodes };
   } else {
     // 周报/月报：指标保留期约 4 天不够整周期，用累积日数据求和、缺日补查；
     // 本周期内清过零的从清零时刻起算，报告时间范围也从清零时刻显示
     let effectiveRange;
-    ({ stats, incompleteDays, effectiveRange } = await statsForRange(range, included, config, nowMs));
+    ({ stats, incomplete, effectiveRange } = await statsForRange(range, included, config, nowMs));
     if (effectiveRange) displayRange = effectiveRange;
   }
   // 全台无采样 = 指标疑似被清/面板刚重启，定时报告先延迟不发、
@@ -941,7 +993,7 @@ async function runReport(kind, options) {
     console.log("[traffic-report] " + marker + " deferred: all nodes have no data");
     return { deferred: true, reason: "all-zero-no-data", marker };
   }
-  let text = buildReport(kind, displayRange, stats, skipped.length, incompleteDays, resetAtMs(), config.showGroupInDetail);
+  let text = buildReport(kind, displayRange, stats, skipped.length, incomplete, resetAtMs(), config.showGroupInDetail);
   if (allZero) {
     text = "⚠️ 数据异常：全台无数据，疑似面板指标丢失（重启/回滚），本期数字不可信\n" + text;
   }

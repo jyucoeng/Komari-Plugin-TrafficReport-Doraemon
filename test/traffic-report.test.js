@@ -876,12 +876,84 @@ test("防丢：日报指标全空时退用累积；无累积全零延迟不发�
 test("防丢三报统一：数据不完整加警告行（不逐日列日期）", () => {
   const range = { startMs: Date.UTC(2026, 11, 21), endMs: Date.UTC(2026, 11, 28) };
   const stats = [{ uuid: "a", name: "node-a", group: "g", up: GB, down: GB, total: 2 * GB, samples: 5 }];
-  for (const kind of ["daily", "weekly", "monthly"]) {
-    const text = plugin.buildReport(kind, range, stats, 0, ["2026-12-28"], null);
-    assert.match(text, /⚠️ 数据不完整：本期有 1 天/);
+  // 日报按台数说清，不说「本期有 1 天只有部分累积」
+  const daily = plugin.buildReport("daily", range, stats, 0, { days: ["2026-12-28"], nodeCount: 1 }, null);
+  assert.match(daily, /⚠️ 数据不完整：1 台中有 1 台指标不完整，总计可能偏低/);
+  assert.doesNotMatch(daily, /部分累积/);
+  // 周/月报按天数+涉及台数，不逐日列日期
+  for (const kind of ["weekly", "monthly"]) {
+    const text = plugin.buildReport(kind, range, stats, 0, { days: ["2026-12-27", "2026-12-28"], nodeCount: 1 }, null);
+    assert.match(text, /⚠️ 数据不完整：本期有 2 天数据不完整，涉及 1 台，总计可能偏低/);
     assert.doesNotMatch(text, /2026-12-28（/);
+    assert.doesNotMatch(text, /部分累积/);
   }
-  assert.doesNotMatch(plugin.buildReport("weekly", range, stats, 0, [], null), /数据不完整/);
+  assert.doesNotMatch(plugin.buildReport("weekly", range, stats, 0, { days: [], nodeCount: 0 }, null), /数据不完整/);
+});
+
+test("警告判定按台数：1 台完整 29 台不完整也要警告（含无采样）", async () => {
+  plugin._resetSent(); plugin._resetDaily(); plugin._resetState(); plugin._resetExclusions();
+  const yesterday = plugin.periodRange("daily", SUN_0900_BJ).startMs;
+  const nodes = {};
+  for (let i = 0; i < 30; i++) nodes["n" + i] = { uuid: "n" + i, name: "node-" + i, group: "g" };
+  const server = {
+    async getConfig() { return {}; },
+    async call(method, params) {
+      if (method === "common:getNodes") return nodes;
+      if (method === "public:queryMetrics") return { series: params.entity_ids.flatMap((id) => {
+        // n0 有周期前基线（完整）；n1 无采样；其余首采样晚于开始 65 分钟（不完整）
+        const points = id === "n0"
+          ? [pt(new Date(yesterday - 300000).toISOString(), 10 * GB), pt(new Date(yesterday + 3600000).toISOString(), 10.1 * GB)]
+          : id === "n1" ? []
+          : [pt(new Date(yesterday + 3 * 3600000).toISOString(), 10 * GB), pt(new Date(yesterday + 4 * 3600000).toISOString(), 10.1 * GB)];
+        return [
+          { entity_id: id, metric_key: "net.total.up", points },
+          { entity_id: id, metric_key: "net.total.down", points },
+        ];
+      }) };
+      if (method === "admin:sendNotification") return { ok: true };
+      throw new Error("unexpected " + method);
+    },
+  };
+  plugin._setServer(server);
+  const r = await plugin.runReport("daily", { nowMs: SUN_0900_BJ, force: true, dryRun: true });
+  assert.match(r.text, /⚠️ 数据不完整：30 台中有 29 台指标不完整，总计可能偏低/);
+});
+
+test("累积完整兜底不误报：完整累积恢复标记，部分累积不恢复", () => {
+  plugin._resetDaily(); plugin._resetState();
+  const day = Date.UTC(2026, 11, 26);
+  const included = [{ uuid: "a", name: "node-a", group: "g" }];
+  // 完整日累积 + 实时指标被清（不完整）：合并后恢复完整，不警告
+  plugin.storeDay(day, [{ uuid: "a", name: "node-a", group: "g", up: GB, down: 2 * GB, total: 3 * GB, samples: 200, complete: true }], day + 86400000);
+  const stats = [{ uuid: "a", name: "node-a", group: "g", up: 0, down: 0, total: 0, samples: 0, complete: false }];
+  plugin.mergeStoredDayInto(stats, day, included);
+  assert.equal(stats[0].total, 3 * GB);
+  assert.equal(stats[0].complete, true);
+  // 部分累积只兜底数值，不恢复完整标记
+  plugin._resetDaily();
+  plugin.storeDay(day, [{ uuid: "a", name: "node-a", group: "g", up: GB, down: 2 * GB, total: 3 * GB, samples: 60, complete: false }],
+    day + 3600000, { partialUntilMs: day + 3600000 });
+  const stats2 = [{ uuid: "a", name: "node-a", group: "g", up: 0, down: 0, total: 0, samples: 0, complete: false }];
+  plugin.mergeStoredDayInto(stats2, day, included);
+  assert.equal(stats2[0].total, 3 * GB);
+  assert.equal(stats2[0].complete, false);
+});
+
+test("周/月聚合判定：任一台不完整当天就算不完整，并统计涉及台数", () => {
+  const dayStart = Date.UTC(2026, 11, 26);
+  const included = [
+    { uuid: "a", name: "node-a", group: "g" },
+    { uuid: "b", name: "node-b", group: "g" },
+    { uuid: "c", name: "node-c", group: "g" },
+  ];
+  const all = { "2026-12-26": { startMs: dayStart, nodes: {
+    a: { uuid: "a", name: "node-a", group: "g", up: 10, down: 20, total: 30, samples: 5, complete: true },
+    b: { uuid: "b", name: "node-b", group: "g", up: 10, down: 20, total: 30, samples: 5, complete: false },
+    // c 当天无记录：也算不完整
+  } } };
+  const r = plugin.aggregateStoredDays(all, { startMs: dayStart, endMs: dayStart + 86400000 }, included, {});
+  assert.deepEqual(r.incompleteDays, ["2026-12-26"]);
+  assert.deepEqual([...r.incompleteNodeUuids].sort(), ["b", "c"]);
 });
 
 test("防丢周报：今日指标被清时用今日部分累积兜底，不静默变小", async () => {
